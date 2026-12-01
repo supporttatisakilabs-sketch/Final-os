@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">DeskDroid OS</string>
+    <string name="device_admin_description">Enables unbreakable Kiosk Lock Task mode so DeskDroid OS can only be exited via the in-app Shutdown button.</string>
+    <string name="start_menu">Start</string>
+    <string name="shutdown_title">Shut Down DeskDroid OS</string>
+    <string name="shutdown_message">Close all desktop windows, release screen lock, and return to Android system.</string>
+    <string name="trackpad_label">MOUSE PAD</string>
+    <string name="accessibility_service_description">Allows DeskDroid OS virtual mouse top-edge drag and Action Center buttons to pull down the Android notification shade and quick settings.</string>
+    <string name="notification_listener_label">DeskDroid OS Notification Bridge</string>
+</resources>

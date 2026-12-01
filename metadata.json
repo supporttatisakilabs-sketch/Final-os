@@ -1,0 +1,6 @@
+{
+  "name": "DeskDroid OS",
+  "description": "Modern dark desktop OS launcher and multi-window workspace for Android with a side-edge virtual mouse trackpad, built-in desktop apps, and shutdown-only exit lock.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
