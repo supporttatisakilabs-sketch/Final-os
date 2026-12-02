@@ -274,6 +274,12 @@ enum class ExplorerSortField(val label: String) {
     SIZE("Size")
 }
 
+enum class ExplorerViewMode(val label: String) {
+    DETAILS("Details"),
+    TILES("Tiles"),
+    LARGE_ICONS("Large icons")
+}
+
 data class DesktopWindow(
     val id: String,
     val appType: DesktopAppType,
@@ -499,7 +505,9 @@ data class DesktopPreferencesState(
     val stickyNotes: List<StickyNoteItem> = emptyList(),
     val focusTasks: List<FocusTaskItem> = emptyList(),
     val focusCompletedToday: Int = 0,
-    val terminalFontSizeSp: Float = 10.5f
+    val terminalFontSizeSp: Float = 10.5f,
+    val explorerViewMode: ExplorerViewMode = ExplorerViewMode.DETAILS,
+    val explorerShowHidden: Boolean = false
 )
 
 data class VirtualDesktop(

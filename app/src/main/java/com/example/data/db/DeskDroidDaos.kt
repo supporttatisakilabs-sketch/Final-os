@@ -204,12 +204,90 @@ interface TerminalSessionDao {
         if (tabs.isNotEmpty()) insertTabs(tabs)
     }
 
-    @Query("SELECT command FROM terminal_history ORDER BY id ASC LIMIT 200")
+    @Query("SELECT command FROM terminal_history ORDER BY id ASC LIMIT 500")
     suspend fun getHistoryCommandsOnce(): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHistory(entry: TerminalHistoryEntity)
 
-    @Query("DELETE FROM terminal_history WHERE id NOT IN (SELECT id FROM terminal_history ORDER BY id DESC LIMIT 200)")
+    @Query("DELETE FROM terminal_history WHERE id NOT IN (SELECT id FROM terminal_history ORDER BY id DESC LIMIT 500)")
     suspend fun trimOldHistory()
+
+    @Query("DELETE FROM terminal_history")
+    suspend fun clearHistory()
 }
+
+@Dao
+interface TermuxCatalogDao {
+    @Query("SELECT * FROM termux_repos ORDER BY id ASC")
+    fun observeRepos(): Flow<List<TermuxRepoEntity>>
+
+    @Query("SELECT * FROM termux_repos ORDER BY id ASC")
+    suspend fun getReposOnce(): List<TermuxRepoEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRepo(repo: TermuxRepoEntity)
+
+    @Query("SELECT * FROM termux_packages ORDER BY name ASC")
+    fun observePackages(): Flow<List<TermuxPackageEntity>>
+
+    @Query("SELECT * FROM termux_packages ORDER BY name ASC")
+    suspend fun getAllPackagesOnce(): List<TermuxPackageEntity>
+
+    @Query("SELECT * FROM termux_packages WHERE isInstalled = 1 ORDER BY name ASC")
+    suspend fun getInstalledPackagesOnce(): List<TermuxPackageEntity>
+
+    @Query("SELECT * FROM termux_packages WHERE name = :name LIMIT 1")
+    suspend fun getPackageByName(name: String): TermuxPackageEntity?
+
+    @Query("SELECT * FROM termux_packages WHERE name LIKE '%' || :query || '%' OR description LIKE '%' || :query || '%' OR providesJson LIKE '%' || :query || '%' ORDER BY isInstalled DESC, name ASC LIMIT :limit")
+    suspend fun searchPackages(query: String, limit: Int = 200): List<TermuxPackageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPackages(packages: List<TermuxPackageEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPackage(pkg: TermuxPackageEntity)
+
+    @Query("DELETE FROM termux_packages")
+    suspend fun clearAllPackages()
+
+    @Transaction
+    suspend fun replaceCatalogInChunks(packages: List<TermuxPackageEntity>) {
+        clearAllPackages()
+        packages.chunked(250).forEach { chunk ->
+            upsertPackages(chunk)
+        }
+    }
+
+    @Query("SELECT * FROM termux_env_vars ORDER BY key ASC")
+    fun observeEnvVars(): Flow<List<TermuxEnvVarEntity>>
+
+    @Query("SELECT * FROM termux_env_vars ORDER BY key ASC")
+    suspend fun getEnvVarsOnce(): List<TermuxEnvVarEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEnvVar(entry: TermuxEnvVarEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEnvVars(entries: List<TermuxEnvVarEntity>)
+
+    @Query("DELETE FROM termux_env_vars WHERE `key` = :key")
+    suspend fun deleteEnvVar(key: String)
+
+    @Query("SELECT * FROM termux_aliases ORDER BY name ASC")
+    fun observeAliases(): Flow<List<TermuxAliasEntity>>
+
+    @Query("SELECT * FROM termux_aliases ORDER BY name ASC")
+    suspend fun getAliasesOnce(): List<TermuxAliasEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAlias(entry: TermuxAliasEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAliases(entries: List<TermuxAliasEntity>)
+
+    @Query("DELETE FROM termux_aliases WHERE name = :name")
+    suspend fun deleteAlias(name: String)
+}
+

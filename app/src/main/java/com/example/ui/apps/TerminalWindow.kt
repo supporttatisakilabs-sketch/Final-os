@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.ClearAll
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -97,6 +98,7 @@ import com.example.model.TerminalBootstrapStatus
 import com.example.model.TerminalProfile
 import com.example.model.TerminalTabSession
 import com.example.model.TerminalUiState
+import com.example.model.TermuxEngineMode
 import com.example.system.terminal.AnsiParser
 import com.example.ui.components.Win11PivotTab
 import com.example.ui.theme.CoolGray
@@ -135,13 +137,24 @@ fun TerminalWindow(
     onNanoClose: (Boolean) -> Unit,
     onCopyAll: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
-    onSubmitInput: (String) -> Unit
+    onSubmitInput: (String) -> Unit,
+    onToggleEngineMode: () -> Unit = {},
+    onInstallNativeBootstrap: () -> Unit = {},
+    onSyncRepos: () -> Unit = {},
+    onInstallPackage: (String) -> Unit = {},
+    onRemovePackage: (String) -> Unit = {},
+    onUpsertEnvVar: (String, String) -> Unit = { _, _ -> },
+    onRemoveEnvVar: (String) -> Unit = {},
+    onUpsertAlias: (String, String) -> Unit = { _, _ -> },
+    onRemoveAlias: (String) -> Unit = {},
+    onClearHistory: () -> Unit = {}
 ) {
     LaunchedEffect(Unit) {
         onEnsureBootstrapped(false)
     }
 
-    var showHistoryDrawer by remember { mutableStateOf(false) }
+    var showInspectorDrawer by remember { mutableStateOf(false) }
+    var activeInspectorTab by remember { mutableStateOf(TerminalInspectorTab.PACKAGES) }
 
     Column(
         modifier = Modifier
@@ -150,8 +163,25 @@ fun TerminalWindow(
     ) {
         TerminalTabStrip(
             uiState = uiState,
-            showHistoryDrawer = showHistoryDrawer,
-            onToggleHistoryDrawer = { showHistoryDrawer = !showHistoryDrawer },
+            showInspectorDrawer = showInspectorDrawer,
+            activeInspectorTab = activeInspectorTab,
+            onTogglePackagesDrawer = {
+                if (showInspectorDrawer && activeInspectorTab == TerminalInspectorTab.PACKAGES) {
+                    showInspectorDrawer = false
+                } else {
+                    activeInspectorTab = TerminalInspectorTab.PACKAGES
+                    showInspectorDrawer = true
+                }
+            },
+            onToggleHistoryDrawer = {
+                if (showInspectorDrawer && activeInspectorTab == TerminalInspectorTab.HISTORY) {
+                    showInspectorDrawer = false
+                } else {
+                    activeInspectorTab = TerminalInspectorTab.HISTORY
+                    showInspectorDrawer = true
+                }
+            },
+            onToggleEngineMode = onToggleEngineMode,
             onOpenTab = onOpenTab,
             onSelectTab = onSelectTab,
             onCloseTab = onCloseTab,
@@ -204,8 +234,20 @@ fun TerminalWindow(
                         ActiveTerminalSessionPane(
                             uiState = uiState,
                             tab = activeTab,
-                            showHistoryDrawer = showHistoryDrawer,
-                            onDismissHistoryDrawer = { showHistoryDrawer = false },
+                            showInspectorDrawer = showInspectorDrawer,
+                            activeInspectorTab = activeInspectorTab,
+                            onSelectInspectorTab = { activeInspectorTab = it },
+                            onDismissInspectorDrawer = { showInspectorDrawer = false },
+                            onToggleEngineMode = onToggleEngineMode,
+                            onInstallNativeBootstrap = onInstallNativeBootstrap,
+                            onSyncRepos = onSyncRepos,
+                            onInstallPackage = onInstallPackage,
+                            onRemovePackage = onRemovePackage,
+                            onUpsertEnvVar = onUpsertEnvVar,
+                            onRemoveEnvVar = onRemoveEnvVar,
+                            onUpsertAlias = onUpsertAlias,
+                            onRemoveAlias = onRemoveAlias,
+                            onClearHistory = onClearHistory,
                             onInterruptProcess = onInterruptProcess,
                             onSendEof = onSendEof,
                             onClearTab = onClearTab,
@@ -228,8 +270,11 @@ fun TerminalWindow(
 @Composable
 private fun TerminalTabStrip(
     uiState: TerminalUiState,
-    showHistoryDrawer: Boolean,
+    showInspectorDrawer: Boolean,
+    activeInspectorTab: TerminalInspectorTab,
+    onTogglePackagesDrawer: () -> Unit,
     onToggleHistoryDrawer: () -> Unit,
+    onToggleEngineMode: () -> Unit,
     onOpenTab: (TerminalProfile) -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
@@ -363,12 +408,38 @@ private fun TerminalTabStrip(
         // Compact Terminal Toolbar
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
+                text = if (uiState.engineMode == TermuxEngineMode.NATIVE_PROOT) "PRoot" else "Engine",
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (uiState.engineMode == TermuxEngineMode.NATIVE_PROOT) EmeraldSuccess else CyanAccent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(WinControlFill)
+                    .clickable { onToggleEngineMode() }
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                    .padding(end = 2.dp)
+            )
+            Text(
                 text = "pkg:${uiState.installedPackagesCount}",
                 fontFamily = JetBrainsMonoFamily,
                 fontSize = 9.sp,
                 color = EmeraldSuccess,
-                modifier = Modifier.padding(end = 3.dp)
+                modifier = Modifier
+                    .clickable { onTogglePackagesDrawer() }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             )
+            IconButton(
+                onClick = onTogglePackagesDrawer,
+                modifier = Modifier.size(26.dp).testTag("terminal_packages_toggle")
+            ) {
+                Icon(
+                    Icons.Rounded.Inventory2,
+                    contentDescription = "Packages and Env Drawer",
+                    tint = if (showInspectorDrawer && activeInspectorTab != TerminalInspectorTab.HISTORY) CyanAccent else CoolGray,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
             IconButton(onClick = { onAdjustFontSize(-1f) }, modifier = Modifier.size(24.dp)) {
                 Icon(Icons.Rounded.ZoomOut, contentDescription = "Decrease font", tint = CoolGray, modifier = Modifier.size(14.dp))
             }
@@ -382,7 +453,7 @@ private fun TerminalTabStrip(
                 Icon(
                     Icons.Rounded.History,
                     contentDescription = "Command History",
-                    tint = if (showHistoryDrawer) CyanAccent else CoolGray,
+                    tint = if (showInspectorDrawer && activeInspectorTab == TerminalInspectorTab.HISTORY) CyanAccent else CoolGray,
                     modifier = Modifier.size(14.dp)
                 )
             }
@@ -463,8 +534,20 @@ private fun BootstrapProgressPane(
 private fun ActiveTerminalSessionPane(
     uiState: TerminalUiState,
     tab: TerminalTabSession,
-    showHistoryDrawer: Boolean,
-    onDismissHistoryDrawer: () -> Unit,
+    showInspectorDrawer: Boolean,
+    activeInspectorTab: TerminalInspectorTab,
+    onSelectInspectorTab: (TerminalInspectorTab) -> Unit,
+    onDismissInspectorDrawer: () -> Unit,
+    onToggleEngineMode: () -> Unit,
+    onInstallNativeBootstrap: () -> Unit,
+    onSyncRepos: () -> Unit,
+    onInstallPackage: (String) -> Unit,
+    onRemovePackage: (String) -> Unit,
+    onUpsertEnvVar: (String, String) -> Unit,
+    onRemoveEnvVar: (String) -> Unit,
+    onUpsertAlias: (String, String) -> Unit,
+    onRemoveAlias: (String) -> Unit,
+    onClearHistory: () -> Unit,
     onInterruptProcess: () -> Unit,
     onSendEof: () -> Unit,
     onClearTab: () -> Unit,
@@ -554,7 +637,8 @@ private fun ActiveTerminalSessionPane(
             listOf(
                 "pkg update",
                 "pkg list-all",
-                "pkg install nano",
+                "python3 -c \"print(2**10)\"",
+                "termux-battery-status",
                 "neofetch",
                 "ls -la ~/storage",
                 "termux-info",
@@ -568,65 +652,29 @@ private fun ActiveTerminalSessionPane(
             }
         }
 
-        // Collapsible Multi-Line Wrapping Command History Drawer
-        AnimatedVisibility(visible = showHistoryDrawer) {
-            val historyItems = remember(tab.commandHistory) {
-                tab.commandHistory.asReversed().distinct().take(25)
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xFF191C22))
-                    .heightIn(max = 128.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
-                    .testTag("terminal_history_drawer")
-            ) {
-                if (historyItems.isEmpty()) {
-                    Text(
-                        text = "History: No commands run yet in this session.",
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 9.5.sp,
-                        color = CoolGray
-                    )
-                } else {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "History:",
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CyanAccent,
-                            modifier = Modifier.padding(top = 3.dp, end = 2.dp)
-                        )
-                        historyItems.forEach { cmd ->
-                            Text(
-                                text = cmd,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 9.5.sp,
-                                lineHeight = 13.sp,
-                                color = IceWhite,
-                                softWrap = true,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(WinControlFill)
-                                    .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
-                                    .clickable {
-                                        inputField = TextFieldValue(cmd, TextRange(cmd.length))
-                                        onDismissHistoryDrawer()
-                                    }
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
+        // Collapsible Room-backed Termux Inspector Drawer (Packages, Env & Aliases, History)
+        AnimatedVisibility(visible = showInspectorDrawer) {
+            TermuxInspectorDrawer(
+                uiState = uiState,
+                tab = tab,
+                selectedInspectorTab = activeInspectorTab,
+                onSelectInspectorTab = onSelectInspectorTab,
+                onClose = onDismissInspectorDrawer,
+                onToggleEngineMode = onToggleEngineMode,
+                onInstallNativeBootstrap = onInstallNativeBootstrap,
+                onSyncRepos = onSyncRepos,
+                onInstallPackage = onInstallPackage,
+                onRemovePackage = onRemovePackage,
+                onUpsertEnvVar = onUpsertEnvVar,
+                onRemoveEnvVar = onRemoveEnvVar,
+                onUpsertAlias = onUpsertAlias,
+                onRemoveAlias = onRemoveAlias,
+                onClearHistory = onClearHistory,
+                onPickCommand = { cmd ->
+                    inputField = TextFieldValue(cmd, TextRange(cmd.length))
+                    onDismissInspectorDrawer()
                 }
-            }
+            )
         }
 
         SelectionContainer(

@@ -3,17 +3,21 @@ package com.example.system.terminal
 import android.content.Context
 import android.os.Environment
 import android.system.Os
+import com.example.data.db.TermuxDatabaseStore
+import com.example.model.TermuxExecutionKind
 import com.example.model.TermuxPackageInfo
+import com.example.model.TermuxRepoInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.ByteArrayInputStream
+import org.tukaani.xz.XZInputStream
+import java.io.BufferedReader
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.io.InputStreamReader
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -27,7 +31,10 @@ data class PackageOpResult(
     val pendingConfirmCommand: String? = null
 )
 
-class TermuxPackageManager(private val context: Context) {
+class TermuxPackageManager(
+    private val context: Context,
+    val dbStore: TermuxDatabaseStore = TermuxDatabaseStore(context)
+) {
 
     val rootDir = File(context.filesDir, "termux_root")
     val prefixDir = File(context.filesDir, "usr")
@@ -39,20 +46,18 @@ class TermuxPackageManager(private val context: Context) {
     val aptListsDir = File(prefixDir, "var/lib/apt/lists")
     val aptCacheDir = File(prefixDir, "var/cache/apt/archives")
     val dpkgDir = File(prefixDir, "var/lib/dpkg")
-    val dpkgStatusFile = File(dpkgDir, "status.json")
-    val repoCatalogFile = File(aptListsDir, "termux_packages.json")
     val tmpDir = File(prefixDir, "tmp")
     val bootstrapMarker = File(etcDir, ".bootstrap_ok")
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
     fun getOkHttpClient(): OkHttpClient = httpClient
 
-    fun isBootstrapped(): Boolean = bootstrapMarker.exists() && dpkgStatusFile.exists()
+    fun isBootstrapped(): Boolean = bootstrapMarker.exists() && dbStore.getInstalledPackagesBlocking().isNotEmpty()
 
     suspend fun bootstrapIfNeeded(
         forceReset: Boolean = false,
@@ -61,22 +66,23 @@ class TermuxPackageManager(private val context: Context) {
         runCatching {
             if (!forceReset && isBootstrapped()) {
                 ensureStorageMappings()
+                dbStore.seedDefaultCatalogAndReposIfEmpty(defaultCatalog(), defaultRepos())
                 onProgress(1f, "Termux prefix ready")
                 return@runCatching
             }
 
-            onProgress(0.12f, "Creating Linux \$PREFIX directory tree...")
+            onProgress(0.15f, "Creating Linux \$PREFIX directory tree...")
             listOf(
-                prefixDir, binDir, etcDir, aptDir, aptListsDir,
+                rootDir, prefixDir, binDir, etcDir, aptDir, aptListsDir,
                 aptCacheDir, dpkgDir, File(dpkgDir, "info"), tmpDir,
                 File(prefixDir, "share/doc"), homeDir, File(homeDir, "projects"), storageLinkDir
             ).forEach { it.mkdirs() }
 
-            onProgress(0.32f, "Writing shell config (.bashrc, .profile, sources.list)...")
+            onProgress(0.35f, "Writing shell config (.bashrc, .profile, sources.list)...")
             val sourcesList = File(aptDir, "sources.list")
             sourcesList.writeText(
-                "# DeskDroid Termux Userspace Repository\n" +
-                    "deb https://packages.termux.dev/apt/termux-main stable main\n"
+                "# DeskDroid Termux Repository\n" +
+                    "deb https://packages.termux.org/apt/termux-main stable main\n"
             )
 
             val bashrc = File(homeDir, ".bashrc")
@@ -100,30 +106,31 @@ class TermuxPackageManager(private val context: Context) {
                 profile.writeText("if [ -f \"\$HOME/.bashrc\" ]; then . \"\$HOME/.bashrc\"; fi\n")
             }
 
-            val motd = File(etcDir, "motd")
-            motd.writeText(
+            File(etcDir, "motd").writeText(
                 "Welcome to Termux inside DeskDroid Windows Terminal!\n" +
                     "Home:    ~/home   Storage: ~/storage/shared -> /sdcard\n" +
-                    "Help:    pkg list-all | pkg search <name> | pkg install <name>\n"
+                    "Help:    pkg update | pkg search <name> | pkg install <name>\n"
             )
 
             onProgress(0.55f, "Linking ~/storage to Android /sdcard...")
             ensureStorageMappings()
 
-            onProgress(0.75f, "Registering core Termux packages in dpkg...")
-            val initialCatalog = defaultCatalog().map { pkg ->
+            onProgress(0.75f, "Seeding Room Database Termux package catalog & core tools...")
+            val coreSeed = defaultCatalog().map { pkg ->
                 if (pkg.isCore) {
-                    writePackageShims(pkg)
-                    pkg.copy(isInstalled = true, installedVersion = pkg.version)
+                    val files = writePackageShims(pkg)
+                    pkg.copy(isInstalled = true, installedVersion = pkg.version, installedFiles = files)
                 } else {
                     pkg
                 }
             }
-            saveCatalog(initialCatalog)
-            saveInstalledMap(initialCatalog.filter { it.isInstalled })
+            dbStore.seedDefaultCatalogAndReposIfEmpty(coreSeed, defaultRepos())
+            if (forceReset) {
+                dbStore.upsertPackages(coreSeed.filter { it.isCore })
+            }
 
-            onProgress(0.94f, "Finalizing bootstrap manifest...")
-            bootstrapMarker.writeText("version=0.118.0-deskdroid\ncreated=${System.currentTimeMillis()}\n")
+            onProgress(0.95f, "Finalizing Room-backed bootstrap...")
+            bootstrapMarker.writeText("version=0.118.0-deskdroid-room\ncreated=${System.currentTimeMillis()}\n")
             onProgress(1f, "Bootstrap complete")
         }
     }
@@ -157,7 +164,6 @@ class TermuxPackageManager(private val context: Context) {
                     true
                 }.getOrDefault(false)
                 if (!linked) {
-                    // Marker fallback so resolveTerminalPath maps ~/storage/<name> -> target reliably
                     linkFile.mkdirs()
                     File(linkFile, ".deskdroid_mount").writeText(target.absolutePath)
                 }
@@ -177,11 +183,15 @@ class TermuxPackageManager(private val context: Context) {
             trimmed == "\$HOME" -> homeDir.absolutePath
             trimmed.startsWith("\$PREFIX/") -> File(prefixDir, trimmed.removePrefix("\$PREFIX/")).absolutePath
             trimmed == "\$PREFIX" -> prefixDir.absolutePath
+            trimmed.startsWith("/data/data/com.termux/files/home/") ->
+                File(homeDir, trimmed.removePrefix("/data/data/com.termux/files/home/")).absolutePath
+            trimmed == "/data/data/com.termux/files/home" -> homeDir.absolutePath
+            trimmed.startsWith("/data/data/com.termux/files/usr/") ->
+                File(prefixDir, trimmed.removePrefix("/data/data/com.termux/files/usr/")).absolutePath
             trimmed.startsWith("/") -> trimmed
             else -> File(currentCwd, trimmed).absolutePath
         }
 
-        // Map ~/storage/<alias>/... cleanly to real Android /sdcard paths when mount marker exists
         val canonicalAttempt = runCatching { File(expanded).canonicalFile }.getOrElse { File(expanded) }
         val storagePrefix = storageLinkDir.absolutePath
         if (canonicalAttempt.absolutePath.startsWith(storagePrefix)) {
@@ -220,70 +230,24 @@ class TermuxPackageManager(private val context: Context) {
         }
     }
 
-    fun getLastSyncedLabel(): String {
+    suspend fun getLastSyncedLabel(): String {
+        val repos = dbStore.getRepos()
+        val lastTs = repos.maxOfOrNull { it.lastSyncedAt } ?: 0L
+        if (lastTs <= 0L) return "Cached catalog (Room)"
+        return SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(lastTs))
+    }
+
+    fun getLastSyncedLabelBlocking(): String {
         val stamp = File(aptListsDir, ".last_sync")
-        if (!stamp.exists()) return "Cached catalog"
-        val ts = stamp.readText().trim().toLongOrNull() ?: return "Cached catalog"
+        if (!stamp.exists()) return "Cached catalog (Room)"
+        val ts = stamp.readText().trim().toLongOrNull() ?: return "Cached catalog (Room)"
         return SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(ts))
     }
 
-    fun loadCatalog(): List<TermuxPackageInfo> {
-        val base = defaultCatalog().associateBy { it.name }.toMutableMap()
-        if (repoCatalogFile.exists()) {
-            runCatching {
-                val arr = JSONArray(repoCatalogFile.readText())
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    val pkg = jsonToPkg(o)
-                    base[pkg.name] = pkg
-                }
-            }
-        }
-        val installed = loadInstalledMap()
-        return base.values.map { pkg ->
-            val inst = installed[pkg.name]
-            if (inst != null) {
-                pkg.copy(
-                    isInstalled = true,
-                    installedVersion = inst.installedVersion ?: pkg.version,
-                    installedFiles = inst.installedFiles
-                )
-            } else {
-                pkg.copy(isInstalled = false, installedVersion = null)
-            }
-        }.sortedBy { it.name }
-    }
-
-    private fun loadInstalledMap(): Map<String, TermuxPackageInfo> {
-        if (!dpkgStatusFile.exists()) return emptyMap()
-        return runCatching {
-            val arr = JSONArray(dpkgStatusFile.readText())
-            buildMap {
-                for (i in 0 until arr.length()) {
-                    val pkg = jsonToPkg(arr.getJSONObject(i))
-                    put(pkg.name, pkg)
-                }
-            }
-        }.getOrDefault(emptyMap())
-    }
-
-    private fun saveCatalog(list: List<TermuxPackageInfo>) {
-        aptListsDir.mkdirs()
-        val arr = JSONArray()
-        list.forEach { arr.put(pkgToJson(it)) }
-        repoCatalogFile.writeText(arr.toString(2))
-    }
-
-    private fun saveInstalledMap(installed: List<TermuxPackageInfo>) {
-        dpkgDir.mkdirs()
-        val arr = JSONArray()
-        installed.forEach { arr.put(pkgToJson(it)) }
-        dpkgStatusFile.writeText(arr.toString(2))
-    }
+    fun loadCatalog(): List<TermuxPackageInfo> = dbStore.getAllPackagesBlocking()
 
     fun isCommandAvailable(cmd: String): Boolean {
-        val catalog = loadCatalog()
-        val installed = catalog.filter { it.isInstalled }
+        val installed = dbStore.getInstalledPackagesBlocking()
         return installed.any { cmd == it.name || cmd in it.provides } ||
             File(binDir, cmd).exists()
     }
@@ -291,22 +255,23 @@ class TermuxPackageManager(private val context: Context) {
     suspend fun handlePkgOrAptCommand(
         tool: String,
         args: List<String>,
-        assumeYesFlag: Boolean = false
+        assumeYesFlag: Boolean = false,
+        nativeRootfsActive: Boolean = false
     ): PackageOpResult = withContext(Dispatchers.IO) {
         if (args.isEmpty()) {
             return@withContext PackageOpResult(
                 lines = listOf(
                     AnsiParser.bold("Usage: $tool <command> [options] [package...]"),
-                    "  update                  Sync package index from Termux repository",
+                    "  update                  Sync live Termux package index into Room DB",
                     "  upgrade                 Upgrade all installed packages",
-                    "  install <pkg...>        Install packages into \$PREFIX",
+                    "  install <pkg...>        Install packages into \$PREFIX (Room + .deb)",
                     "  reinstall <pkg...>      Reinstall existing packages",
                     "  uninstall|remove <pkg>  Remove installed package",
-                    "  search <query>          Search available packages",
-                    "  show <pkg>              Display package metadata",
+                    "  search <query>          Search Room package catalog",
+                    "  show <pkg>              Display package metadata & compatibility",
                     "  list-installed          List installed packages",
-                    "  list-all                List all available packages",
-                    "  clean | autoclean       Clear downloaded archive cache"
+                    "  list-all                List catalog packages (Room)",
+                    "  clean | autoclean       Clear downloaded .deb cache"
                 )
             )
         }
@@ -317,19 +282,19 @@ class TermuxPackageManager(private val context: Context) {
 
         when (sub) {
             "update" -> syncRepositories()
-            "upgrade", "full-upgrade", "dist-upgrade" -> upgradeAll(yes)
+            "upgrade", "full-upgrade", "dist-upgrade" -> upgradeAll(yes, nativeRootfsActive)
             "search" -> searchPackages(filteredArgs.joinToString(" "))
             "show", "info" -> showPackage(filteredArgs.firstOrNull().orEmpty())
             "install", "add" -> {
                 if (filteredArgs.isEmpty()) {
                     PackageOpResult(listOf(AnsiParser.red("E: Must specify at least one package to install.")), 1)
                 } else if (filteredArgs.first().endsWith(".deb")) {
-                    installDebArchive(filteredArgs.first())
+                    installDebArchive(filteredArgs.first(), nativeRootfsActive)
                 } else {
-                    installPackages(filteredArgs, yes)
+                    installPackages(filteredArgs, yes, forceReinstall = false, nativeRootfsActive = nativeRootfsActive)
                 }
             }
-            "reinstall" -> installPackages(filteredArgs, yes = true, forceReinstall = true)
+            "reinstall" -> installPackages(filteredArgs, yes = true, forceReinstall = true, nativeRootfsActive = nativeRootfsActive)
             "uninstall", "remove", "purge", "delete" -> {
                 if (filteredArgs.isEmpty()) {
                     PackageOpResult(listOf(AnsiParser.red("E: Must specify package name to remove.")), 1)
@@ -338,19 +303,24 @@ class TermuxPackageManager(private val context: Context) {
                 }
             }
             "list-installed" -> {
-                val installed = loadCatalog().filter { it.isInstalled }
-                val out = mutableListOf(AnsiParser.dim("Listing... Done (${installed.size} installed)"))
+                val installed = dbStore.getInstalledPackages()
+                val out = mutableListOf(AnsiParser.dim("Listing from Room DB... Done (${installed.size} installed)"))
                 installed.forEach {
-                    out.add("${AnsiParser.green(it.name)}/stable,now ${it.installedVersion ?: it.version} all [installed]")
+                    val modeTag = "[${it.executionKind.badgeLabel}]"
+                    out.add("${AnsiParser.green(it.name)}/stable,now ${it.installedVersion ?: it.version} $modeTag [installed]")
                 }
                 PackageOpResult(out)
             }
             "list-all", "list" -> {
-                val all = loadCatalog()
-                val out = mutableListOf(AnsiParser.dim("Listing... Done (${all.size} packages)"))
-                all.forEach {
-                    val tag = if (it.isInstalled) AnsiParser.green("[installed]") else AnsiParser.dim("[available]")
+                val all = dbStore.getAllPackages()
+                val shown = all.take(250)
+                val out = mutableListOf(AnsiParser.dim("Listing from Room DB... (${all.size} total packages; showing ${shown.size})"))
+                shown.forEach {
+                    val tag = if (it.isInstalled) AnsiParser.green("[installed]") else AnsiParser.dim("[${it.executionKind.badgeLabel}]")
                     out.add("${AnsiParser.cyan(it.name)}/stable ${it.version} $tag - ${it.description}")
+                }
+                if (all.size > shown.size) {
+                    out.add(AnsiParser.dim("... ${all.size - shown.size} more packages in Room DB. Use 'pkg search <keyword>' to filter."))
                 }
                 PackageOpResult(out)
             }
@@ -365,90 +335,167 @@ class TermuxPackageManager(private val context: Context) {
         }
     }
 
-    suspend fun handleDpkgCommand(args: List<String>, resolvePath: (String) -> File): PackageOpResult =
-        withContext(Dispatchers.IO) {
-            if (args.isEmpty()) {
-                return@withContext PackageOpResult(
-                    listOf("Usage: dpkg -l | -L <pkg> | -s <pkg> | -i <file.deb> | -r <pkg>")
+    suspend fun handleDpkgCommand(
+        args: List<String>,
+        resolvePath: (String) -> File,
+        nativeRootfsActive: Boolean = false
+    ): PackageOpResult = withContext(Dispatchers.IO) {
+        if (args.isEmpty()) {
+            return@withContext PackageOpResult(
+                listOf("Usage: dpkg -l | -L <pkg> | -s <pkg> | -i <file.deb> | -r <pkg>")
+            )
+        }
+        when (args[0]) {
+            "-l", "--list" -> {
+                val installed = dbStore.getInstalledPackages()
+                val out = mutableListOf(
+                    "Desired=Unknown/Install/Remove/Purge/Hold",
+                    "| Status=Not/Inst/Conf-files/Unpacked/halF-conf/Half-inst",
+                    "||/ Name                 Version          Mode             Description",
+                    "+++-====================-================-================-==============================="
                 )
-            }
-            when (args[0]) {
-                "-l", "--list" -> {
-                    val installed = loadCatalog().filter { it.isInstalled }
-                    val out = mutableListOf(
-                        "Desired=Unknown/Install/Remove/Purge/Hold",
-                        "| Status=Not/Inst/Conf-files/Unpacked/halF-conf/Half-inst",
-                        "||/ Name                 Version          Architecture Description",
-                        "+++-====================-================-============-==============================="
+                installed.forEach {
+                    out.add(
+                        String.format(
+                            Locale.US,
+                            "ii  %-20s %-16s %-16s %s",
+                            it.name.take(20),
+                            (it.installedVersion ?: it.version).take(16),
+                            it.executionKind.badgeLabel.take(16),
+                            it.description.take(36)
+                        )
                     )
-                    installed.forEach {
-                        out.add(String.format(Locale.US, "ii  %-20s %-16s %-12s %s", it.name, it.installedVersion ?: it.version, "all", it.description.take(40)))
-                    }
-                    PackageOpResult(out)
                 }
-                "-L", "--listfiles" -> {
-                    val name = args.getOrNull(1).orEmpty()
-                    val pkg = loadCatalog().firstOrNull { it.name == name && it.isInstalled }
-                        ?: return@withContext PackageOpResult(listOf(AnsiParser.red("dpkg-query: package '$name' is not installed")), 1)
-                    val files = pkg.installedFiles.ifEmpty { pkg.provides.map { File(binDir, it).absolutePath } }
-                    PackageOpResult(listOf("/.", prefixDir.absolutePath, binDir.absolutePath) + files)
-                }
-                "-s", "--status" -> showPackage(args.getOrNull(1).orEmpty())
-                "-i", "--install" -> {
-                    val path = args.getOrNull(1).orEmpty()
-                    if (path.isBlank()) {
-                        PackageOpResult(listOf(AnsiParser.red("dpkg: error: --install requires a .deb archive filename")), 1)
-                    } else {
-                        val file = resolvePath(path)
-                        installDebArchive(file.absolutePath)
-                    }
-                }
-                "-r", "--remove" -> removePackages(args.drop(1))
-                else -> PackageOpResult(listOf(AnsiParser.red("dpkg: unknown option '${args[0]}'")), 1)
+                PackageOpResult(out)
             }
-        }
-
-    private fun syncRepositories(): PackageOpResult {
-        val out = mutableListOf<String>()
-        val repoUrl = "https://packages.termux.dev/apt/termux-main/dists/stable/Release"
-        out.add("${AnsiParser.cyan("Get:1")} $repoUrl")
-
-        var remoteStatus = "Offline / Local Cache"
-        var remoteBytes = 0
-        runCatching {
-            val req = Request.Builder().url(repoUrl).header("User-Agent", "DeskDroid-Termux-APT/1.0").build()
-            httpClient.newCall(req).execute().use { resp ->
-                val bodyStr = resp.body?.string().orEmpty()
-                remoteBytes = bodyStr.length
-                if (resp.isSuccessful && bodyStr.isNotBlank()) {
-                    File(aptListsDir, "packages.termux.dev_dists_stable_Release").writeText(bodyStr)
-                    remoteStatus = "HTTP ${resp.code} (${remoteBytes} B fetched)"
+            "-L", "--listfiles" -> {
+                val name = args.getOrNull(1).orEmpty()
+                val pkg = dbStore.getPackage(name)?.takeIf { it.isInstalled }
+                    ?: return@withContext PackageOpResult(listOf(AnsiParser.red("dpkg-query: package '$name' is not installed")), 1)
+                val files = pkg.installedFiles.ifEmpty { pkg.provides.map { File(binDir, it).absolutePath } }
+                PackageOpResult(listOf("/.", prefixDir.absolutePath, binDir.absolutePath) + files)
+            }
+            "-s", "--status" -> showPackage(args.getOrNull(1).orEmpty())
+            "-i", "--install" -> {
+                val path = args.getOrNull(1).orEmpty()
+                if (path.isBlank()) {
+                    PackageOpResult(listOf(AnsiParser.red("dpkg: error: --install requires a .deb archive filename")), 1)
                 } else {
-                    remoteStatus = "HTTP ${resp.code} (using local repo snapshot)"
+                    val file = resolvePath(path)
+                    installDebArchive(file.absolutePath, nativeRootfsActive)
                 }
             }
-        }.onFailure { err ->
-            remoteStatus = "Network unavailable (${err.javaClass.simpleName}) — using bundled catalog"
+            "-r", "--remove" -> removePackages(args.drop(1))
+            else -> PackageOpResult(listOf(AnsiParser.red("dpkg: unknown option '${args[0]}'")), 1)
         }
-
-        File(aptListsDir, ".last_sync").writeText(System.currentTimeMillis().toString())
-        val catalog = loadCatalog()
-        saveCatalog(catalog)
-        val upgradeable = catalog.count { it.isInstalled && it.installedVersion != it.version }
-
-        out.add("${AnsiParser.green("Hit:1")} $remoteStatus")
-        out.add("Reading package lists... Done")
-        out.add("Building dependency tree... Done")
-        out.add(
-            if (upgradeable > 0) "$upgradeable package(s) can be upgraded. Run 'pkg upgrade' to see them."
-            else "All packages are up to date (${catalog.size} packages indexed)."
-        )
-        return PackageOpResult(out)
     }
 
-    private fun upgradeAll(yes: Boolean): PackageOpResult {
-        val catalog = loadCatalog()
-        val outdated = catalog.filter { it.isInstalled && it.installedVersion != it.version }
+    suspend fun syncRepositories(): PackageOpResult = withContext(Dispatchers.IO) {
+        val out = mutableListOf<String>()
+        val arch = termuxArch()
+        val mirrors = listOf(
+            "https://packages.termux.org/apt/termux-main",
+            "https://packages.termux.dev/apt/termux-main"
+        )
+        var syncedCount = 0
+        var activeMirror = mirrors.first()
+        var syncError: String? = null
+
+        for (mirror in mirrors) {
+            val releaseUrl = "$mirror/dists/stable/Release"
+            out.add("${AnsiParser.cyan("Get:1")} $releaseUrl")
+            val releaseOk = runCatching {
+                val req = Request.Builder().url(releaseUrl).header("User-Agent", "DeskDroid-Termux-APT/2.0").build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val txt = resp.body?.string().orEmpty()
+                        if (txt.isNotBlank()) {
+                            File(aptListsDir, "termux-main_dists_stable_Release").writeText(txt)
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }.getOrDefault(false)
+
+            if (!releaseOk) continue
+
+            val indexCandidates = listOf(
+                "$mirror/dists/stable/main/binary-$arch/Packages.gz" to "gz",
+                "$mirror/dists/stable/main/binary-$arch/Packages.xz" to "xz",
+                "$mirror/dists/stable/main/binary-all/Packages.gz" to "gz"
+            )
+            val parsedPackages = linkedMapOf<String, TermuxPackageInfo>()
+            for ((idxUrl, fmt) in indexCandidates) {
+                out.add("${AnsiParser.cyan("Get")} $idxUrl")
+                val fetched = runCatching {
+                    val req = Request.Builder().url(idxUrl).header("User-Agent", "DeskDroid-Termux-APT/2.0").build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use emptyList<TermuxPackageInfo>()
+                        val rawStream = resp.body?.byteStream() ?: return@use emptyList<TermuxPackageInfo>()
+                        val decompressed: InputStream = when (fmt) {
+                            "gz" -> GZIPInputStream(rawStream)
+                            "xz" -> XZInputStream(rawStream)
+                            else -> rawStream
+                        }
+                        decompressed.use { parsePackagesIndexStream(it, mirror) }
+                    }
+                }.onFailure { err ->
+                    syncError = err.message
+                }.getOrDefault(emptyList())
+
+                if (fetched.isNotEmpty()) {
+                    fetched.forEach { parsedPackages[it.name] = it }
+                    if (idxUrl.contains("binary-$arch")) break
+                }
+            }
+
+            if (parsedPackages.isNotEmpty()) {
+                activeMirror = mirror
+                val now = System.currentTimeMillis()
+                dbStore.syncCatalogPreservingInstalled(
+                    remotePackages = parsedPackages.values.toList(),
+                    fallbackDefaults = defaultCatalog(),
+                    repoInfo = TermuxRepoInfo(
+                        id = "termux-main",
+                        url = mirror,
+                        distribution = "stable",
+                        component = "main",
+                        enabled = true,
+                        lastSyncedAt = now,
+                        packageCount = parsedPackages.size
+                    )
+                )
+                File(aptListsDir, ".last_sync").writeText(now.toString())
+                syncedCount = parsedPackages.size
+                break
+            }
+        }
+
+        if (syncedCount > 0) {
+            out.add("${AnsiParser.green("Hit:")} $activeMirror stable/main ($arch) — indexed $syncedCount live packages into Room DB")
+        } else {
+            dbStore.seedDefaultCatalogAndReposIfEmpty(defaultCatalog(), defaultRepos())
+            out.add(
+                AnsiParser.yellow(
+                    "Network mirror unreachable (${syncError ?: "offline"}) — using Room DB cached catalog (${dbStore.getAllPackages().size} packages)."
+                )
+            )
+        }
+        out.add("Reading package lists... Done")
+        out.add("Building dependency tree... Done")
+        val all = dbStore.getAllPackages()
+        val upgradeable = all.count { it.isInstalled && it.installedVersion != it.version }
+        out.add(
+            if (upgradeable > 0) "$upgradeable package(s) can be upgraded. Run 'pkg upgrade' to see them."
+            else "All packages are up to date (${all.size} packages indexed in Room)."
+        )
+        PackageOpResult(out)
+    }
+
+    private suspend fun upgradeAll(yes: Boolean, nativeRootfsActive: Boolean): PackageOpResult {
+        val outdated = dbStore.getInstalledPackages().filter { it.installedVersion != it.version }
         if (outdated.isEmpty()) {
             return PackageOpResult(
                 listOf(
@@ -459,55 +506,52 @@ class TermuxPackageManager(private val context: Context) {
                 )
             )
         }
-        return installPackages(outdated.map { it.name }, yes, forceReinstall = true)
+        return installPackages(outdated.map { it.name }, yes, forceReinstall = true, nativeRootfsActive = nativeRootfsActive)
     }
 
-    private fun searchPackages(query: String): PackageOpResult {
-        val q = query.trim().lowercase()
-        val matches = loadCatalog().filter {
-            q.isEmpty() || it.name.lowercase().contains(q) ||
-                it.description.lowercase().contains(q) ||
-                it.provides.any { p -> p.lowercase().contains(q) }
-        }
+    private suspend fun searchPackages(query: String): PackageOpResult {
+        val matches = dbStore.searchPackages(query, limit = 120)
         if (matches.isEmpty()) {
             return PackageOpResult(listOf("Sorting... Done", "Full Text Search... Done", "(no matching packages for '$query')"))
         }
-        val out = mutableListOf(AnsiParser.dim("Sorting... Done"), AnsiParser.dim("Full Text Search... Done"))
+        val out = mutableListOf(AnsiParser.dim("Sorting (Room DB)... Done"), AnsiParser.dim("Showing ${matches.size} match(es)"))
         matches.forEach { pkg ->
             val inst = if (pkg.isInstalled) AnsiParser.green(" [installed]") else ""
-            out.add("${AnsiParser.green(pkg.name)}/stable ${pkg.version} all$inst")
+            val kind = AnsiParser.dim(" [${pkg.executionKind.badgeLabel}]")
+            out.add("${AnsiParser.green(pkg.name)}/stable ${pkg.version}$inst$kind")
             out.add("  ${pkg.description}")
         }
         return PackageOpResult(out)
     }
 
-    private fun showPackage(name: String): PackageOpResult {
-        val pkg = loadCatalog().firstOrNull { it.name == name }
+    private suspend fun showPackage(name: String): PackageOpResult {
+        val pkg = dbStore.getPackage(name)
             ?: return PackageOpResult(listOf(AnsiParser.red("N: Unable to locate package '$name'")), 1)
         return PackageOpResult(
             listOf(
                 "Package: ${AnsiParser.bold(pkg.name)}",
                 "Version: ${pkg.version}",
                 "Section: ${pkg.section}",
-                "Architecture: all (DeskDroid Userspace)",
-                "Maintainer: Termux @ DeskDroid",
-                "Installed-Size: ${pkg.sizeKb} kB",
+                "Execution Mode: ${pkg.executionKind.badgeLabel}",
+                "Download-Size: ${pkg.sizeKb} kB",
+                "Installed-Size: ${pkg.installedSizeKb} kB",
                 "Depends: ${pkg.dependencies.ifEmpty { listOf("none") }.joinToString(", ")}",
                 "Provides: ${pkg.provides.ifEmpty { listOf(pkg.name) }.joinToString(", ")}",
+                "Filename: ${pkg.filenameUrl.ifBlank { "built-in" }}",
                 "Homepage: ${pkg.homepage}",
-                "APT-Sources: https://packages.termux.dev/apt/termux-main stable/main",
                 "Status: ${if (pkg.isInstalled) AnsiParser.green("install ok installed") else "not-installed"}",
                 "Description: ${pkg.description}"
             )
         )
     }
 
-    private fun installPackages(
+    private suspend fun installPackages(
         requested: List<String>,
         yes: Boolean,
-        forceReinstall: Boolean = false
+        forceReinstall: Boolean = false,
+        nativeRootfsActive: Boolean = false
     ): PackageOpResult {
-        val catalog = loadCatalog().associateBy { it.name }.toMutableMap()
+        val catalog = dbStore.getAllPackages().associateBy { it.name }
         val missing = requested.filter { it !in catalog }
         if (missing.isNotEmpty()) {
             return PackageOpResult(
@@ -515,15 +559,16 @@ class TermuxPackageManager(private val context: Context) {
                     "Reading package lists... Done",
                     "Building dependency tree... Done",
                     AnsiParser.red("E: Unable to locate package ${missing.joinToString(", ")}"),
-                    AnsiParser.dim("Tip: run 'pkg list-all' or 'pkg search <keyword>' to browse packages.")
+                    AnsiParser.dim("Tip: run 'pkg update' to fetch 2,500+ live packages into Room DB, or 'pkg search <keyword>'.")
                 ),
                 exitCode = 1
             )
         }
 
-        // Resolve transitive dependencies
         val toInstallOrder = linkedSetOf<TermuxPackageInfo>()
+        val visited = mutableSetOf<String>()
         fun collect(name: String) {
+            if (!visited.add(name)) return
             val pkg = catalog[name] ?: return
             pkg.dependencies.forEach { dep -> collect(dep) }
             if (!pkg.isInstalled || forceReinstall) {
@@ -547,8 +592,7 @@ class TermuxPackageManager(private val context: Context) {
                 "The following NEW packages will be installed:",
                 "  ${AnsiParser.cyan(toInstallOrder.joinToString(" ") { it.name })}",
                 "0 upgraded, ${toInstallOrder.size} newly installed, 0 to remove.",
-                "Need to get ${totalKb} kB of archives.",
-                "After this operation, ${(totalKb * 2.4).toInt()} kB of additional disk space will be used."
+                "Need to get $totalKb kB of archives."
             )
             return PackageOpResult(
                 lines = preview,
@@ -564,59 +608,106 @@ class TermuxPackageManager(private val context: Context) {
             "  ${AnsiParser.cyan(toInstallOrder.joinToString(" ") { it.name })}"
         )
 
-        val installedMap = loadInstalledMap().toMutableMap()
-        toInstallOrder.forEachIndexed { idx, pkg ->
-            val files = writePackageShims(pkg)
-            val cacheStamp = File(aptCacheDir, "${pkg.name}_${pkg.version}_all.deb")
-            cacheStamp.writeText("DESKDROID-PKG ${pkg.name} ${pkg.version}\n")
-            val updated = pkg.copy(
-                isInstalled = true,
-                installedVersion = pkg.version,
-                installedFiles = files
-            )
-            installedMap[pkg.name] = updated
-            out.add("${AnsiParser.cyan("Get:${idx + 1}")} termux-main/stable ${pkg.name} ${pkg.version} [${pkg.sizeKb} kB]")
-        }
-        saveInstalledMap(installedMap.values.sortedBy { it.name })
+        val repoBase = dbStore.getRepos().firstOrNull { it.enabled }?.url?.trimEnd('/') ?: "https://packages.termux.org/apt/termux-main"
+        val installedEntities = mutableListOf<TermuxPackageInfo>()
+        var needsNativeRootfsWarning = false
 
-        toInstallOrder.forEach { pkg ->
-            out.add("Preparing to unpack .../${pkg.name}_${pkg.version}_all.deb ...")
-            out.add("Unpacking ${pkg.name} (${pkg.version}) ...")
+        toInstallOrder.forEachIndexed { idx, pkg ->
+            val files = mutableListOf<String>()
+            var resolvedKind = pkg.executionKind
+
+            if (pkg.filenameUrl.isNotBlank()) {
+                val debUrl = "$repoBase/${pkg.filenameUrl.trimStart('/')}"
+                val debName = pkg.filenameUrl.substringAfterLast('/')
+                val cacheFile = File(aptCacheDir, debName)
+                out.add("${AnsiParser.cyan("Get:${idx + 1}")} $debUrl [${pkg.sizeKb} kB]")
+                val downloadOk = runCatching {
+                    val req = Request.Builder().url(debUrl).header("User-Agent", "DeskDroid-Termux-APT/2.0").build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@runCatching false
+                        val bytes = resp.body?.bytes() ?: return@runCatching false
+                        if (pkg.sha256.isNotBlank()) {
+                            val digest = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+                            if (!digest.equals(pkg.sha256, ignoreCase = true)) {
+                                error("SHA-256 mismatch for ${pkg.name}")
+                            }
+                        }
+                        cacheFile.parentFile?.mkdirs()
+                        cacheFile.writeBytes(bytes)
+                        val destUsr = if (nativeRootfsActive) File(rootDir, "usr") else prefixDir
+                        val (extracted, hasElf) = TermuxNativeRuntime.extractDebIntoUsr(bytes, destUsr)
+                        files.addAll(extracted)
+                        if (hasElf && !nativeRootfsActive && pkg.executionKind != TermuxExecutionKind.BUILTIN_ENGINE && pkg.executionKind != TermuxExecutionKind.HYBRID) {
+                            resolvedKind = TermuxExecutionKind.ELF_REQUIRES_PROOT
+                            needsNativeRootfsWarning = true
+                        } else if (nativeRootfsActive && hasElf) {
+                            resolvedKind = if (pkg.executionKind == TermuxExecutionKind.BUILTIN_ENGINE) TermuxExecutionKind.HYBRID else TermuxExecutionKind.NATIVE_PROOT
+                        }
+                        true
+                    }
+                }.getOrElse { err ->
+                    out.add(AnsiParser.yellow("  Warning: could not fetch remote .deb (${err.message}); using built-in/shim fallback if available."))
+                    false
+                }
+                if (!downloadOk && pkg.name in defaultCatalog().map { it.name }) {
+                    files.addAll(writePackageShims(pkg))
+                }
+            } else {
+                out.add("${AnsiParser.cyan("Get:${idx + 1}")} deskdroid-engine/stable ${pkg.name} ${pkg.version} [${pkg.sizeKb} kB]")
+                files.addAll(writePackageShims(pkg))
+            }
+
+            if (files.isEmpty() && pkg.name in defaultCatalog().map { it.name }) {
+                files.addAll(writePackageShims(pkg))
+            }
+
+            installedEntities.add(
+                pkg.copy(
+                    isInstalled = true,
+                    installedVersion = pkg.version,
+                    executionKind = resolvedKind,
+                    installedFiles = files
+                )
+            )
+            out.add("Setting up ${AnsiParser.green(pkg.name)} (${pkg.version}) [${resolvedKind.badgeLabel}] ...")
         }
-        toInstallOrder.forEach { pkg ->
-            out.add("Setting up ${AnsiParser.green(pkg.name)} (${pkg.version}) ...")
+
+        dbStore.upsertPackages(installedEntities)
+        if (needsNativeRootfsWarning) {
+            out.add(
+                AnsiParser.yellow(
+                    "Note: Native ARM64 ELF binaries were unpacked, but Native PRoot Rootfs is not enabled yet. Tap 'Enable Native PRoot' in the Packages drawer to run raw ELF tools."
+                )
+            )
         }
-        out.add(AnsiParser.green("Done! Installed ${toInstallOrder.size} package(s). Type command name or 'which <cmd>' to run."))
+        out.add(AnsiParser.green("Done! Installed ${installedEntities.size} package(s) into Room DB & \$PREFIX."))
         return PackageOpResult(out)
     }
 
-    private fun removePackages(names: List<String>): PackageOpResult {
-        val installed = loadInstalledMap().toMutableMap()
+    private suspend fun removePackages(names: List<String>): PackageOpResult {
         val out = mutableListOf("Reading package lists... Done")
         var removedCount = 0
+        val updated = mutableListOf<TermuxPackageInfo>()
         names.forEach { name ->
-            val pkg = installed[name]
-            if (pkg == null) {
+            val pkg = dbStore.getPackage(name)
+            if (pkg == null || !pkg.isInstalled) {
                 out.add(AnsiParser.yellow("Package '$name' is not installed, so not removed."))
             } else if (pkg.isCore) {
                 out.add(AnsiParser.red("E: Refusing to remove essential core package '$name'."))
             } else {
                 pkg.installedFiles.forEach { path -> runCatching { File(path).delete() } }
                 pkg.provides.forEach { cmd -> runCatching { File(binDir, cmd).delete() } }
-                installed.remove(name)
+                updated.add(pkg.copy(isInstalled = false, installedVersion = null, installedFiles = emptyList()))
                 removedCount++
                 out.add("Removing ${AnsiParser.yellow(name)} (${pkg.installedVersion ?: pkg.version}) ...")
             }
         }
-        saveInstalledMap(installed.values.sortedBy { it.name })
-        if (removedCount > 0) {
-            out.add(AnsiParser.green("Removed $removedCount package(s)."))
-        }
+        if (updated.isNotEmpty()) dbStore.upsertPackages(updated)
+        if (removedCount > 0) out.add(AnsiParser.green("Removed $removedCount package(s) and updated Room DB."))
         return PackageOpResult(out)
     }
 
-    // Real ar + tar.gz / tar .deb archive inspector & script/config unpacker
-    private fun installDebArchive(debPath: String): PackageOpResult {
+    private suspend fun installDebArchive(debPath: String, nativeRootfsActive: Boolean = false): PackageOpResult {
         val file = File(debPath)
         if (!file.exists()) {
             return PackageOpResult(listOf(AnsiParser.red("dpkg: error processing archive '$debPath': No such file")), 1)
@@ -629,93 +720,45 @@ class TermuxPackageManager(private val context: Context) {
                     1
                 )
             }
-            val extractedEntries = mutableListOf<String>()
-            var detectedElf = false
-            var pos = 8
-            while (pos + 60 <= bytes.size) {
-                val memberName = String(bytes, pos, 16).trim().trimEnd('/')
-                val sizeStr = String(bytes, pos + 48, 10).trim()
-                val memberSize = sizeStr.toIntOrNull() ?: break
-                val dataStart = pos + 60
-                val dataEnd = (dataStart + memberSize).coerceAtMost(bytes.size)
-                val memberBytes = bytes.copyOfRange(dataStart, dataEnd)
-
-                if (memberName.startsWith("data.tar")) {
-                    val tarStream: InputStream? = when {
-                        memberName.endsWith(".gz") -> GZIPInputStream(ByteArrayInputStream(memberBytes))
-                        memberName.endsWith(".tar") -> ByteArrayInputStream(memberBytes)
-                        else -> null
-                    }
-                    if (tarStream != null) {
-                        readTarEntries(tarStream) { entryName, entryContent ->
-                            if (entryContent.size >= 4 &&
-                                entryContent[0] == 0x7F.toByte() &&
-                                entryContent[1] == 'E'.code.toByte() &&
-                                entryContent[2] == 'L'.code.toByte() &&
-                                entryContent[3] == 'F'.code.toByte()
-                            ) {
-                                detectedElf = true
-                            }
-                            val cleanRel = entryName.removePrefix("./").removePrefix("data/data/com.termux/files/usr/").trimStart('/')
-                            if (cleanRel.isNotEmpty() && !entryName.endsWith("/")) {
-                                val dest = File(prefixDir, cleanRel)
-                                dest.parentFile?.mkdirs()
-                                dest.writeBytes(entryContent)
-                                extractedEntries.add(dest.absolutePath)
-                            }
-                        }
-                    } else {
-                        extractedEntries.add("archive:$memberName (${memberBytes.size} B, compressed)")
-                    }
-                }
-                pos = dataStart + memberSize + (memberSize % 2)
-            }
+            val destUsr = if (nativeRootfsActive) File(rootDir, "usr") else prefixDir
+            val (extractedEntries, detectedElf) = TermuxNativeRuntime.extractDebIntoUsr(bytes, destUsr)
             val pkgName = file.nameWithoutExtension.substringBefore('_').ifBlank { "local-deb" }
+            val kind = when {
+                detectedElf && nativeRootfsActive -> TermuxExecutionKind.NATIVE_PROOT
+                detectedElf -> TermuxExecutionKind.ELF_REQUIRES_PROOT
+                else -> TermuxExecutionKind.BUILTIN_ENGINE
+            }
+            val existing = dbStore.getPackage(pkgName)
+            dbStore.upsertPackage(
+                (existing ?: TermuxPackageInfo(
+                    name = pkgName,
+                    version = "local",
+                    section = "local",
+                    description = "Installed from ${file.name}",
+                    sizeKb = (bytes.size / 1024).coerceAtLeast(1)
+                )).copy(
+                    isInstalled = true,
+                    installedVersion = "local",
+                    executionKind = kind,
+                    installedFiles = extractedEntries
+                )
+            )
             val out = mutableListOf(
                 "Selecting previously unselected package $pkgName.",
                 "Unpacking $pkgName from ${file.name} (${extractedEntries.size} entries)..."
             )
-            if (detectedElf) {
+            if (detectedElf && !nativeRootfsActive) {
                 out.add(
                     AnsiParser.yellow(
-                        "Warning: Archive contains native ELF binaries. On Android targetSdk 36 SELinux blocks direct execve() from app_data_file; scripts/configs remain usable."
+                        "Archive contains native ELF binaries. Enable 'Native PRoot Rootfs' in Packages Drawer to execute them via proot."
                     )
                 )
             }
-            out.add(AnsiParser.green("Processed ${file.name} into \$PREFIX."))
+            out.add(AnsiParser.green("Processed ${file.name} into \$PREFIX & Room DB."))
             PackageOpResult(out)
         }.getOrElse { err ->
             PackageOpResult(listOf(AnsiParser.red("dpkg: failed reading '${file.name}': ${err.message}")), 1)
         }
-    }
-
-    private fun readTarEntries(input: InputStream, onEntry: (String, ByteArray) -> Unit) {
-        val header = ByteArray(512)
-        while (true) {
-            val read = readFully(input, header)
-            if (read < 512 || header.all { it == 0.toByte() }) break
-            val name = String(header, 0, 100).trimEnd('\u0000', ' ')
-            val sizeOctal = String(header, 124, 12).trimEnd('\u0000', ' ')
-            val size = sizeOctal.toLongOrNull(8)?.toInt() ?: 0
-            val content = if (size > 0) {
-                ByteArray(size).also { buf -> readFully(input, buf) }
-            } else {
-                ByteArray(0)
-            }
-            val pad = (512 - (size % 512)) % 512
-            if (pad > 0) readFully(input, ByteArray(pad))
-            if (name.isNotBlank()) onEntry(name, content)
-        }
-    }
-
-    private fun readFully(input: InputStream, target: ByteArray): Int {
-        var total = 0
-        while (total < target.size) {
-            val n = input.read(target, total, target.size - total)
-            if (n <= 0) break
-            total += n
-        }
-        return total
     }
 
     private fun writePackageShims(pkg: TermuxPackageInfo): List<String> {
@@ -735,68 +778,117 @@ class TermuxPackageManager(private val context: Context) {
         return created
     }
 
-    private fun pkgToJson(p: TermuxPackageInfo): JSONObject = JSONObject().apply {
-        put("name", p.name)
-        put("version", p.version)
-        put("section", p.section)
-        put("description", p.description)
-        put("sizeKb", p.sizeKb)
-        put("dependencies", JSONArray(p.dependencies))
-        put("provides", JSONArray(p.provides))
-        put("homepage", p.homepage)
-        put("isCore", p.isCore)
-        put("isInstalled", p.isInstalled)
-        put("installedVersion", p.installedVersion ?: "")
-        put("installedFiles", JSONArray(p.installedFiles))
+    fun parsePackagesIndexStream(input: InputStream, repoBaseUrl: String): List<TermuxPackageInfo> {
+        val list = mutableListOf<TermuxPackageInfo>()
+        val reader = BufferedReader(InputStreamReader(input, Charsets.UTF_8))
+        val sb = StringBuilder()
+        while (true) {
+            val line = reader.readLine()
+            if (line == null || line.isBlank()) {
+                if (sb.isNotEmpty()) {
+                    stanzaToPackage(sb.toString(), repoBaseUrl)?.let { list.add(it) }
+                    sb.clear()
+                }
+                if (line == null) break
+            } else {
+                sb.appendLine(line)
+            }
+        }
+        return list
     }
 
-    private fun jsonToPkg(o: JSONObject): TermuxPackageInfo {
-        fun jsonList(key: String): List<String> {
-            val arr = o.optJSONArray(key) ?: return emptyList()
-            return List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
-        }
+    private fun stanzaToPackage(stanza: String, repoBaseUrl: String): TermuxPackageInfo? {
+        val fields = TermuxNativeRuntime.parseDebianStanza(stanza)
+        val name = fields["Package"]?.takeIf { it.isNotBlank() } ?: return null
+        val version = fields["Version"] ?: "1.0"
+        val section = fields["Section"] ?: "misc"
+        val desc = fields["Description"]?.lines()?.firstOrNull().orEmpty()
+        val sizeKb = ((fields["Size"]?.toLongOrNull() ?: 65536L) / 1024L).toInt().coerceAtLeast(1)
+        val instSizeKb = fields["Installed-Size"]?.toIntOrNull() ?: (sizeKb * 2)
+        val deps = fields["Depends"]
+            ?.split(',')
+            ?.map { it.trim().substringBefore(' ').substringBefore('|').trim() }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        val provides = fields["Provides"]
+            ?.split(',')
+            ?.map { it.trim().substringBefore(' ') }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        val filename = fields["Filename"].orEmpty()
+        val sha256 = fields["SHA256"].orEmpty()
+        val homepage = fields["Homepage"] ?: repoBaseUrl
+        val archField = fields["Architecture"].orEmpty()
+        val execKind = if (archField == "all") TermuxExecutionKind.NATIVE_PROOT else TermuxExecutionKind.ELF_REQUIRES_PROOT
+
         return TermuxPackageInfo(
-            name = o.optString("name"),
-            version = o.optString("version", "1.0"),
-            section = o.optString("section", "utils"),
-            description = o.optString("description"),
-            sizeKb = o.optInt("sizeKb", 64),
-            dependencies = jsonList("dependencies"),
-            provides = jsonList("provides"),
-            homepage = o.optString("homepage", "https://packages.termux.dev"),
-            isCore = o.optBoolean("isCore", false),
-            isInstalled = o.optBoolean("isInstalled", false),
-            installedVersion = o.optString("installedVersion").ifBlank { null },
-            installedFiles = jsonList("installedFiles")
+            name = name,
+            version = version,
+            section = section,
+            description = desc,
+            sizeKb = sizeKb,
+            installedSizeKb = instSizeKb,
+            dependencies = deps,
+            provides = provides,
+            filenameUrl = filename,
+            sha256 = sha256,
+            homepage = homepage,
+            executionKind = execKind
         )
     }
 
+    private fun termuxArch(): String {
+        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
+        return when {
+            abi.contains("arm64") || abi.contains("aarch64") -> "aarch64"
+            abi.contains("armeabi") -> "arm"
+            abi.contains("x86_64") -> "x86_64"
+            abi.contains("x86") -> "i686"
+            else -> "aarch64"
+        }
+    }
+
+    fun defaultRepos(): List<TermuxRepoInfo> = listOf(
+        TermuxRepoInfo(
+            id = "termux-main",
+            url = "https://packages.termux.org/apt/termux-main",
+            distribution = "stable",
+            component = "main",
+            enabled = true,
+            lastSyncedAt = 0L,
+            packageCount = defaultCatalog().size
+        )
+    )
+
     fun defaultCatalog(): List<TermuxPackageInfo> = listOf(
-        TermuxPackageInfo("bash", "5.2.26", "shells", "GNU Bourne Again SHell compatible driver", 640, isCore = true, provides = listOf("bash", "sh")),
-        TermuxPackageInfo("coreutils", "9.5", "utils", "GNU core file, shell and text utilities", 1420, isCore = true, provides = listOf("ls", "cat", "cp", "mv", "rm", "mkdir", "touch", "head", "tail", "wc", "sort", "uniq", "echo", "pwd", "env", "uname")),
-        TermuxPackageInfo("apt", "2.7.14", "admin", "Front-end package manager for Termux", 980, isCore = true, provides = listOf("apt", "apt-get", "pkg")),
-        TermuxPackageInfo("dpkg", "1.22.6", "admin", "Debian package maintenance system", 540, isCore = true, provides = listOf("dpkg", "dpkg-deb")),
-        TermuxPackageInfo("termux-tools", "1.42.0", "utils", "Termux environment setup & DeskDroid bridge scripts", 112, isCore = true, provides = listOf("termux-setup-storage", "termux-info", "termux-open", "termux-open-url")),
-        TermuxPackageInfo("termux-api", "0.59", "utils", "Hardware & OS bridge (clipboard, battery, toast, vibrate)", 180, dependencies = listOf("termux-tools"), provides = listOf("termux-clipboard-get", "termux-clipboard-set", "termux-toast", "termux-battery-status", "termux-vibrate")),
-        TermuxPackageInfo("nano", "7.2", "editors", "Small, friendly interactive terminal text editor", 265, provides = listOf("nano")),
-        TermuxPackageInfo("curl", "8.7.1", "net", "Command line tool for transferring data with URLs", 410, provides = listOf("curl")),
-        TermuxPackageInfo("wget", "1.24.5", "net", "Non-interactive HTTP/HTTPS file downloader", 385, provides = listOf("wget")),
-        TermuxPackageInfo("jq", "1.7.1", "utils", "Lightweight and flexible command-line JSON processor", 290, provides = listOf("jq")),
-        TermuxPackageInfo("sqlite", "3.45.2", "database", "Real Android SQLite3 interactive database CLI", 510, provides = listOf("sqlite3")),
-        TermuxPackageInfo("python", "3.12-mini", "interpreters", "Userspace Python-subset script runner & evaluator", 780, dependencies = listOf("coreutils"), provides = listOf("python", "python3", "pip")),
-        TermuxPackageInfo("nodejs-mini", "20.11-mini", "interpreters", "Userspace JS expression & script helper", 620, provides = listOf("node", "js")),
-        TermuxPackageInfo("neofetch", "7.1.0", "utils", "CLI system information tool with ASCII logo", 68, dependencies = listOf("bash"), provides = listOf("neofetch", "screenfetch")),
-        TermuxPackageInfo("htop", "3.3.0", "admin", "Interactive process, CPU & memory monitor", 195, provides = listOf("htop", "top")),
-        TermuxPackageInfo("tree", "2.1.1", "utils", "Recursive directory listing in colored tree format", 74, provides = listOf("tree")),
-        TermuxPackageInfo("zip", "3.0", "utils", "Compress files into ZIP archives", 140, provides = listOf("zip")),
-        TermuxPackageInfo("unzip", "6.0", "utils", "Decompress and inspect ZIP archives", 155, provides = listOf("unzip")),
-        TermuxPackageInfo("tar", "1.35", "utils", "GNU tape archive utility (tar / tar.gz)", 340, provides = listOf("tar", "gzip", "gunzip")),
-        TermuxPackageInfo("openssl-tool", "3.2.1", "security", "Cryptographic hashes, base64 & digest tools", 310, provides = listOf("sha256sum", "md5sum", "sha1sum", "base64")),
-        TermuxPackageInfo("bc", "1.07.1", "math", "Arbitrary precision numeric processing language", 120, provides = listOf("bc", "expr")),
-        TermuxPackageInfo("net-tools", "2.10", "net", "Network configuration & ping diagnostics", 210, provides = listOf("ip", "ifconfig", "ping", "netstat")),
-        TermuxPackageInfo("grep", "3.11", "text", "GNU regular expression pattern matcher", 180, provides = listOf("grep", "egrep")),
-        TermuxPackageInfo("findutils", "4.9.0", "utils", "Search directory hierarchies for files", 220, provides = listOf("find")),
-        TermuxPackageInfo("cowsay", "3.04", "games", "Configurable talking ASCII cow", 32, provides = listOf("cowsay")),
-        TermuxPackageInfo("figlet", "2.2.5", "text", "Display large ASCII text banners", 95, provides = listOf("figlet"))
+        TermuxPackageInfo("bash", "5.2.26", "shells", "GNU Bourne Again SHell compatible driver", 640, isCore = true, provides = listOf("bash", "sh"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("coreutils", "9.5", "utils", "GNU core file, shell and text utilities", 1420, isCore = true, provides = listOf("ls", "cat", "cp", "mv", "rm", "mkdir", "touch", "head", "tail", "wc", "sort", "uniq", "echo", "pwd", "env", "uname", "cut", "tr", "printf", "stat", "du", "df", "sleep"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("apt", "2.7.14", "admin", "Front-end package manager for Termux (Room + live APT)", 980, isCore = true, provides = listOf("apt", "apt-get", "pkg"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("dpkg", "1.22.6", "admin", "Debian package maintenance system (.deb xz/gz)", 540, isCore = true, provides = listOf("dpkg", "dpkg-deb"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("termux-tools", "1.42.0", "utils", "Termux environment setup & DeskDroid bridge scripts", 112, isCore = true, provides = listOf("termux-setup-storage", "termux-info", "termux-open", "termux-open-url"), executionKind = TermuxExecutionKind.BUILTIN_ENGINE),
+        TermuxPackageInfo("termux-api", "0.59", "utils", "Hardware & OS bridge (battery, clipboard, toast, vibrate, location, camera, tts, wifi, volume)", 180, dependencies = listOf("termux-tools"), provides = listOf("termux-clipboard-get", "termux-clipboard-set", "termux-toast", "termux-battery-status", "termux-vibrate", "termux-notification", "termux-location", "termux-camera-info", "termux-wifi-connectioninfo", "termux-tts-speak", "termux-volume"), executionKind = TermuxExecutionKind.BUILTIN_ENGINE),
+        TermuxPackageInfo("nano", "7.2", "editors", "Small, friendly interactive terminal text editor", 265, provides = listOf("nano"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("curl", "8.7.1", "net", "Command line tool for transferring data with URLs", 410, provides = listOf("curl"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("wget", "1.24.5", "net", "Non-interactive HTTP/HTTPS file downloader", 385, provides = listOf("wget"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("jq", "1.7.1", "utils", "Lightweight and flexible command-line JSON processor", 290, provides = listOf("jq"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("sqlite", "3.45.2", "database", "Real Android SQLite3 interactive database CLI", 510, provides = listOf("sqlite3"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("python", "3.12.4", "interpreters", "Python 3 interpreter & pip (AST engine + PRoot CPython)", 780, dependencies = listOf("coreutils"), provides = listOf("python", "python3", "pip"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("nodejs", "20.15.0", "interpreters", "JavaScript V8 runtime & script runner", 620, provides = listOf("node", "js"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("git", "2.45.2", "vcs", "Distributed version control system (HTTPS clone/commit/log/diff)", 920, provides = listOf("git"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("sed", "4.9", "text", "GNU stream editor for filtering and transforming text", 145, provides = listOf("sed"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("gawk", "5.3.0", "text", "Pattern scanning and text processing language (awk)", 310, provides = listOf("awk", "gawk"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("findutils", "4.9.0", "utils", "Search directory hierarchies (find, xargs)", 220, provides = listOf("find", "xargs"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("neofetch", "7.1.0", "utils", "CLI system information tool with ASCII logo", 68, dependencies = listOf("bash"), provides = listOf("neofetch", "screenfetch"), executionKind = TermuxExecutionKind.BUILTIN_ENGINE),
+        TermuxPackageInfo("htop", "3.3.0", "admin", "System CPU & memory telemetry summary", 195, provides = listOf("htop", "top"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("tree", "2.1.1", "utils", "Recursive directory listing in colored tree format", 74, provides = listOf("tree"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("zip", "3.0", "utils", "Compress files into ZIP archives", 140, provides = listOf("zip"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("unzip", "6.0", "utils", "Decompress and inspect ZIP archives", 155, provides = listOf("unzip"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("tar", "1.35", "utils", "GNU tape archive utility (tar / tar.gz / tar.xz)", 340, provides = listOf("tar", "gzip", "gunzip"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("openssl-tool", "3.2.1", "security", "Cryptographic hashes, base64 & digest tools", 310, provides = listOf("sha256sum", "md5sum", "sha1sum", "base64"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("bc", "1.07.1", "math", "Arbitrary precision numeric processing language", 120, provides = listOf("bc", "expr"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("net-tools", "2.10", "net", "Network configuration & ping diagnostics", 210, provides = listOf("ip", "ifconfig", "ping", "netstat"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("grep", "3.11", "text", "GNU regular expression pattern matcher", 180, provides = listOf("grep", "egrep"), executionKind = TermuxExecutionKind.HYBRID),
+        TermuxPackageInfo("cowsay", "3.04", "games", "Configurable talking ASCII cow", 32, provides = listOf("cowsay"), executionKind = TermuxExecutionKind.BUILTIN_ENGINE),
+        TermuxPackageInfo("figlet", "2.2.5", "text", "Display large ASCII text banners", 95, provides = listOf("figlet"), executionKind = TermuxExecutionKind.BUILTIN_ENGINE)
     )
 }

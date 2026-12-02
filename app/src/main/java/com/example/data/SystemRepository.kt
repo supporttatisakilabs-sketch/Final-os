@@ -47,13 +47,16 @@ class SystemRepository(private val context: Context) {
             File(dir, "Documents").mkdirs()
             File(dir, "Notes").mkdirs()
             File(dir, "Downloads").mkdirs()
+            File(dir, "Pictures").mkdirs()
+            File(dir, "Music").mkdirs()
+            File(dir, "Videos").mkdirs()
             val readme = File(dir, "Documents/Welcome_Windows11_PC.txt")
             if (!readme.exists()) {
                 readme.writeText(
                     "DeskDroid OS — Windows 11 Pro Workspace\n" +
                         "--------------------------------------\n" +
                         "This is your Local Disk (C:) workspace.\n" +
-                        "Grant 'All Files Storage Access' in Security & Permissions to browse full Internal Storage (D:).\n"
+                        "Grant 'All Files Storage Access' in Windows Security to browse full Internal Storage (D:).\n"
                 )
             }
         }
@@ -194,26 +197,40 @@ class SystemRepository(private val context: Context) {
         runCatching { context.startActivity(intent) }
     }
 
-    suspend fun listDirectory(path: String): List<FileItemNode> = withContext(Dispatchers.IO) {
+    suspend fun listDirectory(path: String, includeHidden: Boolean = false): List<FileItemNode> = withContext(Dispatchers.IO) {
         val dir = File(path)
         if (!dir.exists() || !dir.isDirectory) return@withContext emptyList()
         val children = dir.listFiles() ?: return@withContext emptyList()
-        children.map { file ->
-            val ext = if (file.isDirectory) "" else file.extension.lowercase()
-            FileItemNode(
-                name = file.name,
-                path = file.absolutePath,
-                isDirectory = file.isDirectory,
-                sizeBytes = if (file.isDirectory) 0L else file.length(),
-                lastModified = file.lastModified(),
-                extension = ext,
-                category = classifyExtension(file.isDirectory, ext),
-                childCount = if (file.isDirectory) (file.list()?.size ?: 0) else 0
+        children
+            .filter { file ->
+                includeHidden || (!file.name.startsWith(".") && !file.isHidden)
+            }
+            .map { file ->
+                val ext = if (file.isDirectory) "" else file.extension.lowercase()
+                val visibleChildCount = if (file.isDirectory) {
+                    file.listFiles()?.count { child ->
+                        includeHidden || (!child.name.startsWith(".") && !child.isHidden)
+                    } ?: 0
+                } else 0
+                FileItemNode(
+                    name = file.name,
+                    path = file.absolutePath,
+                    isDirectory = file.isDirectory,
+                    sizeBytes = if (file.isDirectory) 0L else file.length(),
+                    lastModified = file.lastModified(),
+                    extension = ext,
+                    category = classifyExtension(file.isDirectory, ext),
+                    childCount = visibleChildCount
+                )
+            }
+            .sortedWith(
+                compareByDescending<FileItemNode> { it.isDirectory }
+                    .thenBy { it.name.lowercase() }
             )
-        }.sortedWith(
-            compareByDescending<FileItemNode> { it.isDirectory }
-                .thenBy { it.name.lowercase() }
-        )
+    }
+
+    suspend fun listDirectoriesOnly(path: String, includeHidden: Boolean = false): List<FileItemNode> = withContext(Dispatchers.IO) {
+        listDirectory(path, includeHidden).filter { it.isDirectory }
     }
 
     suspend fun createFolder(parentPath: String, name: String): Boolean = withContext(Dispatchers.IO) {

@@ -28,7 +28,9 @@ import com.example.model.DesktopPreferencesState
 import com.example.model.DesktopSessionPhase
 import com.example.model.DesktopSortMode
 import com.example.model.DesktopWindow
+import com.example.model.ExplorerSortField
 import com.example.model.ExplorerTabState
+import com.example.model.ExplorerViewMode
 import com.example.model.FileItemNode
 import com.example.model.FileMimeCategory
 import com.example.model.FocusTaskItem
@@ -354,17 +356,27 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     )
     val terminalUiState: StateFlow<TerminalUiState> = terminalEngine.uiState
 
+    private val _pendingTerminalPermission = MutableStateFlow<String?>(null)
+    val pendingTerminalPermission: StateFlow<String?> = _pendingTerminalPermission.asStateFlow()
+    fun consumePendingTerminalPermission() { _pendingTerminalPermission.value = null }
+
     private val initialExplorerTab = ExplorerTabState(
         id = UUID.randomUUID().toString(),
-        title = "Internal (D:)",
+        title = "This PC",
         path = systemRepo.getPrimaryStorageRoot().absolutePath,
-        showThisPcHome = false
+        showThisPcHome = true
     )
     private val _explorerTabs = MutableStateFlow(listOf(initialExplorerTab))
     val explorerTabs: StateFlow<List<ExplorerTabState>> = _explorerTabs.asStateFlow()
 
     private val _activeExplorerTabId = MutableStateFlow(initialExplorerTab.id)
     val activeExplorerTabId: StateFlow<String> = _activeExplorerTabId.asStateFlow()
+
+    private val _selectedExplorerPaths = MutableStateFlow<Set<String>>(emptySet())
+    val selectedExplorerPaths: StateFlow<Set<String>> = _selectedExplorerPaths.asStateFlow()
+
+    private val _explorerPickerRequest = MutableStateFlow<Pair<Boolean, List<String>>?>(null)
+    val explorerPickerRequest: StateFlow<Pair<Boolean, List<String>>?> = _explorerPickerRequest.asStateFlow()
 
     private val _vaultEntries = MutableStateFlow<List<VaultEntry>>(emptyList())
     val vaultEntries: StateFlow<List<VaultEntry>> = _vaultEntries.asStateFlow()
@@ -391,6 +403,7 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     private var notepadSaveJob: Job? = null
     private var codeSaveJob: Job? = null
     private var terminalSaveJob: Job? = null
+    private var directoryLoadJob: Job? = null
 
     private var maxZIndex = 10
     private var lastViewportWidthDp = 760f
@@ -444,11 +457,30 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
                 prefsRepo.setTerminalFontSizeSp(sizeSp)
             }
         }
+        terminalEngine.onRequestPermission = { perm ->
+            _pendingTerminalPermission.value = perm
+        }
+        terminalEngine.onOpenTarget = { target, isUrl ->
+            if (isUrl) {
+                openWebAppInBrowser(target, target)
+            } else {
+                openDesktopFileOrFolder(target)
+            }
+        }
 
         refreshSystemState()
         refreshInstalledApps()
         refreshGalleryMedia()
-        loadDirectory(_currentDirectory.value)
+        val initialDir = _currentDirectory.value
+        directoryLoadJob = viewModelScope.launch {
+            val loaded = systemRepo.listDirectory(
+                initialDir,
+                includeHidden = preferences.value.explorerShowHidden
+            )
+            if (_currentDirectory.value == initialDir) {
+                _files.value = loaded
+            }
+        }
         refreshCodeWorkspaceTree(_codeWorkspaceRoot.value)
         refreshDesktopFiles()
         refreshRecycleBin()
@@ -1521,7 +1553,59 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun addExplorerTab(initialPath: String = systemRepo.getPrimaryStorageRoot().absolutePath, showThisPc: Boolean = false) {
+    fun updateSelectedExplorerPaths(paths: Set<String>) {
+        _selectedExplorerPaths.value = paths
+        mouseController.selectedFileExplorerPaths = paths
+    }
+
+    fun requestExplorerDestinationPicker(isMove: Boolean, paths: List<String>) {
+        val clean = paths.distinct()
+        if (clean.isEmpty()) return
+        _explorerPickerRequest.value = isMove to clean
+    }
+
+    fun dismissExplorerDestinationPicker() {
+        _explorerPickerRequest.value = null
+    }
+
+    fun setExplorerViewMode(mode: ExplorerViewMode) {
+        viewModelScope.launch {
+            prefsRepo.setExplorerViewMode(mode)
+        }
+    }
+
+    fun setExplorerShowHidden(show: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setExplorerShowHidden(show)
+            val activeTab = _explorerTabs.value.firstOrNull { it.id == _activeExplorerTabId.value }
+            if (activeTab == null || !activeTab.showThisPcHome) {
+                loadDirectory(_currentDirectory.value, pushHistory = false, includeHiddenOverride = show)
+            }
+        }
+    }
+
+    suspend fun listSubdirectoriesForPicker(path: String): List<FileItemNode> {
+        return systemRepo.listDirectoriesOnly(path, includeHidden = preferences.value.explorerShowHidden)
+    }
+
+    fun createFolderInPicker(parentPath: String, name: String, onCreated: (String?) -> Unit) {
+        viewModelScope.launch {
+            val clean = name.trim()
+            val ok = systemRepo.createFolder(parentPath, clean)
+            if (ok) {
+                val createdPath = File(parentPath, clean).absolutePath
+                if (parentPath == _currentDirectory.value) {
+                    loadDirectory(_currentDirectory.value, pushHistory = false)
+                }
+                onCreated(createdPath)
+            } else {
+                _fileStatusMessage.value = "Could not create folder '$clean'"
+                onCreated(null)
+            }
+        }
+    }
+
+    fun addExplorerTab(initialPath: String = systemRepo.getPrimaryStorageRoot().absolutePath, showThisPc: Boolean = true) {
         val tab = ExplorerTabState(
             id = UUID.randomUUID().toString(),
             title = explorerTitleForPath(initialPath, showThisPc),
@@ -1530,6 +1614,7 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         )
         _explorerTabs.update { it + tab }
         _activeExplorerTabId.value = tab.id
+        updateSelectedExplorerPaths(emptySet())
         if (!showThisPc) {
             loadDirectory(initialPath)
         }
@@ -1538,8 +1623,9 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     fun selectExplorerTab(tabId: String) {
         val tab = _explorerTabs.value.firstOrNull { it.id == tabId } ?: return
         _activeExplorerTabId.value = tabId
+        updateSelectedExplorerPaths(emptySet())
         if (!tab.showThisPcHome) {
-            loadDirectory(tab.path)
+            loadDirectory(tab.path, pushHistory = false)
         }
     }
 
@@ -1550,6 +1636,7 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
             val reset = ExplorerTabState(UUID.randomUUID().toString(), "This PC", resetPath, true)
             _explorerTabs.value = listOf(reset)
             _activeExplorerTabId.value = reset.id
+            updateSelectedExplorerPaths(emptySet())
             return
         }
         val filtered = current.filterNot { it.id == tabId }
@@ -1557,12 +1644,14 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         if (_activeExplorerTabId.value == tabId) {
             val next = filtered.last()
             _activeExplorerTabId.value = next.id
-            if (!next.showThisPcHome) loadDirectory(next.path)
+            updateSelectedExplorerPaths(emptySet())
+            if (!next.showThisPcHome) loadDirectory(next.path, pushHistory = false)
         }
     }
 
     fun setActiveExplorerThisPcHome(show: Boolean) {
         val activeId = _activeExplorerTabId.value
+        if (show) updateSelectedExplorerPaths(emptySet())
         _explorerTabs.update { list ->
             list.map { tab ->
                 if (tab.id == activeId) {
@@ -1575,7 +1664,10 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun loadDirectory(path: String, pushHistory: Boolean = true) {
+    fun loadDirectory(path: String, pushHistory: Boolean = true, includeHiddenOverride: Boolean? = null) {
+        if (path != _currentDirectory.value) {
+            updateSelectedExplorerPaths(emptySet())
+        }
         _currentDirectory.value = path
         val activeId = _activeExplorerTabId.value
         _explorerTabs.update { list ->
@@ -1597,8 +1689,13 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
                 } else tab
             }
         }
-        viewModelScope.launch {
-            _files.value = systemRepo.listDirectory(path)
+        val includeHidden = includeHiddenOverride ?: preferences.value.explorerShowHidden
+        directoryLoadJob?.cancel()
+        directoryLoadJob = viewModelScope.launch {
+            val loaded = systemRepo.listDirectory(path, includeHidden = includeHidden)
+            if (_currentDirectory.value == path) {
+                _files.value = loaded
+            }
         }
     }
 
@@ -1657,15 +1754,25 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     fun navigateToQuickLocation(kind: String) {
         val extRoot = systemRepo.getPrimaryStorageRoot()
         val wsRoot = systemRepo.getWorkspaceFallbackRoot()
+        val hasAllFiles = SystemLockController.hasAllFilesAccess(getApplication())
+        fun resolveFolder(extDirName: String, wsDirName: String): File {
+            val extTarget = File(extRoot, extDirName)
+            if (hasAllFiles && extRoot.absolutePath != wsRoot.absolutePath && extTarget.exists() && extTarget.canRead()) {
+                return extTarget
+            }
+            val wsTarget = File(wsRoot, wsDirName)
+            if (!wsTarget.exists()) wsTarget.mkdirs()
+            return wsTarget
+        }
         val target = when (kind) {
             "C_DRIVE" -> wsRoot
-            "D_DRIVE" -> extRoot
-            "DESKTOP" -> File(wsRoot, "Desktop")
-            "DOWNLOADS" -> File(extRoot, Environment.DIRECTORY_DOWNLOADS)
-            "DOCUMENTS" -> File(extRoot, Environment.DIRECTORY_DOCUMENTS)
-            "PICTURES" -> File(extRoot, Environment.DIRECTORY_PICTURES)
-            "MUSIC" -> File(extRoot, Environment.DIRECTORY_MUSIC)
-            "MOVIES" -> File(extRoot, Environment.DIRECTORY_MOVIES)
+            "D_DRIVE" -> if (hasAllFiles && extRoot.exists() && extRoot.canRead()) extRoot else wsRoot
+            "DESKTOP" -> systemRepo.getDesktopDir()
+            "DOWNLOADS" -> resolveFolder(Environment.DIRECTORY_DOWNLOADS, "Downloads")
+            "DOCUMENTS" -> resolveFolder(Environment.DIRECTORY_DOCUMENTS, "Documents")
+            "PICTURES" -> resolveFolder(Environment.DIRECTORY_PICTURES, "Pictures")
+            "MUSIC" -> resolveFolder(Environment.DIRECTORY_MUSIC, "Music")
+            "MOVIES" -> resolveFolder(Environment.DIRECTORY_MOVIES, "Videos")
             else -> extRoot
         }
         val valid = if (target.exists() && target.canRead()) target else wsRoot
@@ -2035,8 +2142,9 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
             val okCount = systemRepo.copyFilesBatch(paths, destFolderPath)
             _fileStatusMessage.value = if (okCount > 0) "Copied $okCount item(s) into '${File(destFolderPath).name}'" else "Copy failed"
             if (okCount > 0) {
+                updateSelectedExplorerPaths(emptySet())
                 refreshDesktopFiles()
-                loadDirectory(_currentDirectory.value)
+                loadDirectory(_currentDirectory.value, pushHistory = false)
             }
         }
     }
@@ -2047,8 +2155,14 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
             val okCount = systemRepo.moveFilesBatch(paths, destFolderPath)
             _fileStatusMessage.value = if (okCount > 0) "Moved $okCount item(s) into '${File(destFolderPath).name}'" else "Move failed"
             if (okCount > 0) {
+                val movedNames = paths.associateWith { File(destFolderPath, File(it).name).absolutePath }
+                val updatedPins = preferences.value.pinnedDesktopFiles.map { pin ->
+                    movedNames[pin.path]?.let { pin.copy(path = it) } ?: pin
+                }
+                prefsRepo.savePinnedDesktopFiles(updatedPins)
+                updateSelectedExplorerPaths(emptySet())
                 refreshDesktopFiles()
-                loadDirectory(_currentDirectory.value)
+                loadDirectory(_currentDirectory.value, pushHistory = false)
             }
         }
     }
@@ -3141,6 +3255,51 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         submitTerminalInput(rawCommand)
     }
 
+    fun toggleTerminalEngineMode() {
+        terminalEngine.toggleEngineMode()
+    }
+
+    fun installNativeTermuxBootstrap() {
+        terminalEngine.triggerNativeBootstrapInstall()
+    }
+
+    fun syncTerminalRepositories() {
+        terminalEngine.syncRepositoriesNow()
+    }
+
+    fun installTerminalPackage(pkgName: String) {
+        terminalEngine.installPackageFromUi(pkgName)
+    }
+
+    fun removeTerminalPackage(pkgName: String) {
+        terminalEngine.removePackageFromUi(pkgName)
+    }
+
+    fun upsertTerminalEnvVar(key: String, value: String) {
+        terminalEngine.upsertEnvVarFromUi(key, value)
+    }
+
+    fun removeTerminalEnvVar(key: String) {
+        terminalEngine.removeEnvVarFromUi(key)
+    }
+
+    fun upsertTerminalAlias(name: String, command: String) {
+        terminalEngine.upsertAliasFromUi(name, command)
+    }
+
+    fun removeTerminalAlias(name: String) {
+        terminalEngine.removeAliasFromUi(name)
+    }
+
+    fun clearTerminalHistory() {
+        terminalEngine.clearHistoryFromUi()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        terminalEngine.shutdown()
+    }
+
     private fun executeDeskDroidTerminalBridge(rawLine: String): List<String>? {
         val parts = rawLine.trim().split(" ", limit = 2)
         val verb = parts[0].lowercase()
@@ -3197,17 +3356,6 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             } else {
                 listOf("Usage: termux-open <file_or_folder>")
-            }
-            "termux-toast" -> if (arg.isNotBlank()) {
-                pushNotification(
-                    appTitle = "Termux",
-                    title = "Terminal Toast",
-                    body = arg,
-                    severity = NotificationSeverity.INFO
-                )
-                listOf(AnsiParser.green("Toast sent: $arg"))
-            } else {
-                listOf("Usage: termux-toast <message>")
             }
             "gpedit", "gpedit.msc" -> {
                 openAppWindow(DesktopAppType.GROUP_POLICY)

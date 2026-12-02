@@ -108,3 +108,50 @@ data class TerminalHistoryEntity(
     val command: String,
     val executedAt: Long
 )
+
+@Entity(tableName = "termux_repos")
+data class TermuxRepoEntity(
+    @PrimaryKey val id: String,
+    val url: String,
+    val distribution: String,
+    val component: String,
+    val enabled: Boolean,
+    val lastSyncedAt: Long,
+    val packageCount: Int
+)
+
+@Entity(tableName = "termux_packages")
+data class TermuxPackageEntity(
+    @PrimaryKey val name: String,
+    val version: String,
+    val installedVersion: String?,
+    val section: String,
+    val description: String,
+    val sizeKb: Int,
+    val installedSizeKb: Int,
+    val dependenciesJson: String,
+    val providesJson: String,
+    val filenameUrl: String,
+    val sha256: String,
+    val homepage: String,
+    val executionKind: String,
+    val isCore: Boolean,
+    val isInstalled: Boolean,
+    val installedFilesJson: String,
+    val updatedAt: Long
+)
+
+@Entity(tableName = "termux_env_vars")
+data class TermuxEnvVarEntity(
+    @PrimaryKey val key: String,
+    val value: String,
+    val updatedAt: Long
+)
+
+@Entity(tableName = "termux_aliases")
+data class TermuxAliasEntity(
+    @PrimaryKey val name: String,
+    val command: String,
+    val updatedAt: Long
+)
+

@@ -15,7 +15,7 @@ android {
   defaultConfig {
     applicationId = "com.aistudio.deskdroidos.dkosvx"
     minSdk = 24
-    targetSdk = 36
+    targetSdk = 28
     versionCode = 1
     versionName = "1.0"
 
@@ -135,6 +135,7 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation(libs.tukaani.xz)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

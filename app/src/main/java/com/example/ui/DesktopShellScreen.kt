@@ -56,9 +56,11 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DesktopWindows
+import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.EnhancedEncryption
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
@@ -326,10 +328,13 @@ fun DesktopShellScreen(
     val isAltTabOpen by viewModel.isAltTabOpen.collectAsStateWithLifecycle()
     val altTabSelectedIndex by viewModel.altTabSelectedIndex.collectAsStateWithLifecycle()
     val terminalUiState by viewModel.terminalUiState.collectAsStateWithLifecycle()
+    val pendingTerminalPermission by viewModel.pendingTerminalPermission.collectAsStateWithLifecycle()
     val virtualDesktops by viewModel.virtualDesktops.collectAsStateWithLifecycle()
     val activeDesktopIndex by viewModel.activeDesktopIndex.collectAsStateWithLifecycle()
     val explorerTabs by viewModel.explorerTabs.collectAsStateWithLifecycle()
     val activeExplorerTabId by viewModel.activeExplorerTabId.collectAsStateWithLifecycle()
+    val selectedExplorerPaths by viewModel.selectedExplorerPaths.collectAsStateWithLifecycle()
+    val explorerPickerRequest by viewModel.explorerPickerRequest.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val livePhoneNotifications by viewModel.livePhoneNotifications.collectAsStateWithLifecycle()
     val activeToastNotification by viewModel.activeToastNotification.collectAsStateWithLifecycle()
@@ -463,6 +468,12 @@ fun DesktopShellScreen(
             pendingJitAction = action
             jitSinglePermLauncher.launch(permission)
         }
+    }
+
+    LaunchedEffect(pendingTerminalPermission) {
+        val perm = pendingTerminalPermission ?: return@LaunchedEffect
+        viewModel.consumePendingTerminalPermission()
+        runWithJitPermission(perm) {}
     }
 
     fun requestAllRuntimePermissions() {
@@ -1416,6 +1427,22 @@ fun DesktopShellScreen(
                                             statusMessage = fileStatus,
                                             explorerTabs = explorerTabs,
                                             activeTabId = activeExplorerTabId,
+                                            viewMode = preferences.explorerViewMode,
+                                            showHiddenFiles = preferences.explorerShowHidden,
+                                            workspaceRootPath = viewModel.getWorkspaceRootPath(),
+                                            externalRootPath = viewModel.getExternalRootPath(),
+                                            desktopRootPath = viewModel.getDesktopDirectoryPath(),
+                                            selectedPaths = selectedExplorerPaths,
+                                            onSelectedPathsChange = { viewModel.updateSelectedExplorerPaths(it) },
+                                            onChangeViewMode = { viewModel.setExplorerViewMode(it) },
+                                            onToggleShowHidden = { viewModel.setExplorerShowHidden(it) },
+                                            pickerRequest = explorerPickerRequest,
+                                            onRequestPicker = { isMove, paths -> viewModel.requestExplorerDestinationPicker(isMove, paths) },
+                                            onDismissPicker = { viewModel.dismissExplorerDestinationPicker() },
+                                            onMoveItemsToFolder = { paths, dest -> viewModel.movePathsToFolder(paths, dest) },
+                                            onCopyItemsToFolder = { paths, dest -> viewModel.copyPathsToFolder(paths, dest) },
+                                            onListPickerDirs = { path -> viewModel.listSubdirectoriesForPicker(path) },
+                                            onCreateFolderInPicker = { parent, name, cb -> viewModel.createFolderInPicker(parent, name, cb) },
                                             onSelectTab = { viewModel.selectExplorerTab(it) },
                                             onAddTab = { viewModel.addExplorerTab() },
                                             onCloseTab = { viewModel.closeExplorerTab(it) },
@@ -1427,7 +1454,7 @@ fun DesktopShellScreen(
                                             onNavigateBack = { viewModel.navigateExplorerBack() },
                                             onNavigateForward = { viewModel.navigateExplorerForward() },
                                             onNavigateUp = { viewModel.navigateUpDirectory() },
-                                            onRefresh = { viewModel.loadDirectory(currentDir) },
+                                            onRefresh = { viewModel.loadDirectory(currentDir, pushHistory = false) },
                                             onQuickLocation = { viewModel.navigateToQuickLocation(it) },
                                             onOpenRecycleBin = { viewModel.openAppWindow(DesktopAppType.RECYCLE_BIN) },
                                             onOpenItem = { viewModel.openFileItem(it) },
@@ -1629,7 +1656,17 @@ fun DesktopShellScreen(
                                             onNanoClose = { save -> viewModel.closeTerminalNano(save) },
                                             onCopyAll = { text -> viewModel.copyToClipboardAndRecord(text) },
                                             onOpenUrl = { url -> viewModel.openWebAppInBrowser(url, url) },
-                                            onSubmitInput = { input -> viewModel.submitTerminalInput(input) }
+                                            onSubmitInput = { input -> viewModel.submitTerminalInput(input) },
+                                            onToggleEngineMode = { viewModel.toggleTerminalEngineMode() },
+                                            onInstallNativeBootstrap = { viewModel.installNativeTermuxBootstrap() },
+                                            onSyncRepos = { viewModel.syncTerminalRepositories() },
+                                            onInstallPackage = { name -> viewModel.installTerminalPackage(name) },
+                                            onRemovePackage = { name -> viewModel.removeTerminalPackage(name) },
+                                            onUpsertEnvVar = { k, v -> viewModel.upsertTerminalEnvVar(k, v) },
+                                            onRemoveEnvVar = { k -> viewModel.removeTerminalEnvVar(k) },
+                                            onUpsertAlias = { n, c -> viewModel.upsertTerminalAlias(n, c) },
+                                            onRemoveAlias = { n -> viewModel.removeTerminalAlias(n) },
+                                            onClearHistory = { viewModel.clearTerminalHistory() }
                                         )
                                         DesktopAppType.SETTINGS -> SettingsWindow(
                                             preferences = preferences,
@@ -1957,27 +1994,38 @@ fun DesktopShellScreen(
 
                                     is RightClickTarget.FileExplorerItem -> {
                                         val item = target.item
+                                        val batchMode = item.path in selectedExplorerPaths && selectedExplorerPaths.size > 1
+                                        val batchTargets = if (batchMode) {
+                                            files.filter { it.path in selectedExplorerPaths }.ifEmpty { listOf(item) }
+                                        } else {
+                                            listOf(item)
+                                        }
+                                        val targetPaths = batchTargets.map { it.path }
+                                        val batchSuffix = if (batchTargets.size > 1) " (${batchTargets.size})" else ""
                                         Win11ContextMenuActionRow(
-                                            actions = listOf(
+                                            actions = listOfNotNull(
                                                 Win11ContextQuickAction("Cut", Icons.Rounded.ContentCut) {
                                                     showDesktopContextMenu = false
-                                                    viewModel.cutFileToClipboard(item)
+                                                    viewModel.cutPathsToClipboard(targetPaths)
                                                 },
                                                 Win11ContextQuickAction("Copy", Icons.Rounded.ContentCopy) {
                                                     showDesktopContextMenu = false
-                                                    viewModel.copyFileToClipboard(item)
+                                                    viewModel.copyPathsToClipboard(targetPaths)
                                                 },
-                                                Win11ContextQuickAction("Rename", Icons.Rounded.DriveFileRenameOutline) {
-                                                    showDesktopContextMenu = false
-                                                    renameFileTarget = item.path to item.name
-                                                },
+                                                if (!batchMode) {
+                                                    Win11ContextQuickAction("Rename", Icons.Rounded.DriveFileRenameOutline) {
+                                                        showDesktopContextMenu = false
+                                                        renameFileTarget = item.path to item.name
+                                                    }
+                                                } else null,
                                                 Win11ContextQuickAction("Compress", Icons.Rounded.FolderZip, tint = IndigoAccent) {
                                                     showDesktopContextMenu = false
-                                                    viewModel.compressPathToZip(item.path)
+                                                    viewModel.compressPathsToZip(targetPaths)
                                                 },
                                                 Win11ContextQuickAction("Delete", Icons.Rounded.Delete, tint = ShutdownRed) {
                                                     showDesktopContextMenu = false
-                                                    viewModel.moveFileToRecycleBin(item)
+                                                    viewModel.deletePathsToRecycleBin(targetPaths)
+                                                    if (batchMode) viewModel.updateSelectedExplorerPaths(emptySet())
                                                 }
                                             )
                                         )
@@ -2004,30 +2052,46 @@ fun DesktopShellScreen(
                                         }
                                         HorizontalDivider(color = GlassBorder)
                                         OsMenuItem(
-                                            text = { Text("Copy to Desktop") },
+                                            text = { Text("Move to folder...$batchSuffix") },
+                                            leadingIcon = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null, tint = AmberWarning) },
+                                            onClick = {
+                                                showDesktopContextMenu = false
+                                                viewModel.requestExplorerDestinationPicker(isMove = true, paths = targetPaths)
+                                            }
+                                        )
+                                        OsMenuItem(
+                                            text = { Text("Copy to folder...$batchSuffix") },
+                                            leadingIcon = { Icon(Icons.Rounded.FileCopy, contentDescription = null, tint = CyanAccent) },
+                                            onClick = {
+                                                showDesktopContextMenu = false
+                                                viewModel.requestExplorerDestinationPicker(isMove = false, paths = targetPaths)
+                                            }
+                                        )
+                                        OsMenuItem(
+                                            text = { Text("Copy to Desktop$batchSuffix") },
                                             leadingIcon = { Icon(Icons.Rounded.DesktopWindows, contentDescription = null, tint = CyanAccent) },
                                             onClick = {
                                                 showDesktopContextMenu = false
-                                                viewModel.copyItemToDesktop(item.path)
+                                                viewModel.copyPathsToDesktop(targetPaths)
                                             }
                                         )
                                         OsMenuItem(
-                                            text = { Text("Move to Desktop") },
+                                            text = { Text("Move to Desktop$batchSuffix") },
                                             leadingIcon = { Icon(Icons.Rounded.DesktopWindows, contentDescription = null, tint = AmberWarning) },
                                             onClick = {
                                                 showDesktopContextMenu = false
-                                                viewModel.moveItemToDesktop(item.path)
+                                                viewModel.movePathsToDesktop(targetPaths)
                                             }
                                         )
                                         OsMenuItem(
-                                            text = { Text("Send to Desktop (Shortcut)") },
+                                            text = { Text("Send to Desktop (Shortcut)$batchSuffix") },
                                             leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null, tint = EmeraldSuccess) },
                                             onClick = {
                                                 showDesktopContextMenu = false
-                                                viewModel.pinFileOrFolderToDesktop(item)
+                                                viewModel.pinPathsToDesktop(batchTargets)
                                             }
                                         )
-                                        if (!item.isDirectory && item.extension == "zip") {
+                                        if (!batchMode && !item.isDirectory && item.extension == "zip") {
                                             OsMenuItem(
                                                 text = { Text("Extract All...") },
                                                 leadingIcon = { Icon(Icons.Rounded.Unarchive, contentDescription = null, tint = EmeraldSuccess) },
@@ -2044,9 +2108,18 @@ fun DesktopShellScreen(
                                             trailingContent = { Win11ShortcutHintText("Alt+Enter") },
                                             onClick = {
                                                 showDesktopContextMenu = false
-                                                val sizeText = if (item.isDirectory) "${item.childCount} items" else DeskDroidViewModel.formatBytes(item.sizeBytes)
-                                                val kind = if (item.isDirectory) "Folder" else "File (${item.extension})"
-                                                propertiesInfo = Triple(item.name, item.path, "$kind • $sizeText")
+                                                if (batchMode) {
+                                                    val totalSize = batchTargets.sumOf { if (it.isDirectory) 0L else it.sizeBytes }
+                                                    propertiesInfo = Triple(
+                                                        "${batchTargets.size} items selected",
+                                                        currentDir,
+                                                        "Multiple items • ${DeskDroidViewModel.formatBytes(totalSize)}"
+                                                    )
+                                                } else {
+                                                    val sizeText = if (item.isDirectory) "${item.childCount} items" else DeskDroidViewModel.formatBytes(item.sizeBytes)
+                                                    val kind = if (item.isDirectory) "Folder" else "File (${item.extension})"
+                                                    propertiesInfo = Triple(item.name, item.path, "$kind • $sizeText")
+                                                }
                                             }
                                         )
                                     }

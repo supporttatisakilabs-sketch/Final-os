@@ -17,6 +17,18 @@ enum class TerminalBootstrapStatus {
     ERROR
 }
 
+enum class TermuxEngineMode(val label: String) {
+    NATIVE_PROOT("Native PRoot"),
+    BUILTIN_ENGINE("Built-in Engine")
+}
+
+enum class TermuxExecutionKind(val badgeLabel: String) {
+    BUILTIN_ENGINE("Engine Ready"),
+    NATIVE_PROOT("PRoot Ready"),
+    HYBRID("Hybrid Ready"),
+    ELF_REQUIRES_PROOT("Needs Native Rootfs")
+}
+
 data class AnsiSpan(
     val text: String,
     val fgColorArgb: Long? = null,
@@ -41,13 +53,28 @@ data class TermuxPackageInfo(
     val section: String,
     val description: String,
     val sizeKb: Int,
+    val installedSizeKb: Int = sizeKb * 2,
     val dependencies: List<String> = emptyList(),
     val provides: List<String> = emptyList(),
-    val homepage: String = "https://packages.termux.dev",
+    val filenameUrl: String = "",
+    val sha256: String = "",
+    val homepage: String = "https://packages.termux.org",
+    val executionKind: TermuxExecutionKind = TermuxExecutionKind.BUILTIN_ENGINE,
     val isCore: Boolean = false,
     val isInstalled: Boolean = false,
     val installedVersion: String? = null,
-    val installedFiles: List<String> = emptyList()
+    val installedFiles: List<String> = emptyList(),
+    val updatedAt: Long = 0L
+)
+
+data class TermuxRepoInfo(
+    val id: String,
+    val url: String,
+    val distribution: String,
+    val component: String,
+    val enabled: Boolean,
+    val lastSyncedAt: Long,
+    val packageCount: Int
 )
 
 data class NanoEditorState(
@@ -78,11 +105,21 @@ data class TerminalUiState(
     val bootstrapProgress: Float = 0f,
     val bootstrapStepLabel: String = "Preparing Termux prefix...",
     val bootstrapError: String? = null,
+    val engineMode: TermuxEngineMode = TermuxEngineMode.BUILTIN_ENGINE,
+    val nativeRootfsInstalled: Boolean = false,
+    val nativeRootfsDownloading: Boolean = false,
+    val nativeRootfsProgress: Float = 0f,
+    val nativeRootfsStatusLabel: String = "Built-in Engine active (Native PRoot not downloaded)",
+    val repoSyncInProgress: Boolean = false,
     val tabs: List<TerminalTabSession> = emptyList(),
     val activeTabId: String = "",
     val installedPackagesCount: Int = 0,
     val availablePackagesCount: Int = 0,
     val repoLastSyncedLabel: String = "Not synced",
+    val packageCatalog: List<TermuxPackageInfo> = emptyList(),
+    val repos: List<TermuxRepoInfo> = emptyList(),
+    val persistedEnvVars: Map<String, String> = emptyMap(),
+    val persistedAliases: Map<String, String> = emptyMap(),
     val fontSizeSp: Float = 10.5f,
     val showExtraKeysBar: Boolean = true,
     val ctrlArmed: Boolean = false,

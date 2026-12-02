@@ -34,6 +34,7 @@ import com.example.model.DesktopGridSlot
 import com.example.model.DesktopIconSize
 import com.example.model.DesktopPinnedItem
 import com.example.model.DesktopPreferencesState
+import com.example.model.ExplorerViewMode
 import com.example.model.FileMimeCategory
 import com.example.model.FocusTaskItem
 import com.example.model.GroupPolicyState
@@ -181,6 +182,8 @@ class DesktopPreferencesRepository(private val context: Context) {
         const val ALIGN_DESKTOP_ICONS_TO_GRID = "align_desktop_icons_to_grid"
         const val FOCUS_COMPLETED_TODAY = "focus_completed_today"
         const val TERMINAL_FONT_SIZE_SP = "terminal_font_size_sp"
+        const val EXPLORER_VIEW_MODE = "explorer_view_mode"
+        const val EXPLORER_SHOW_HIDDEN = "explorer_show_hidden"
         const val EDITOR_KIND_NOTEPAD = "NOTEPAD"
         const val EDITOR_KIND_CODE = "CODE"
     }
@@ -294,6 +297,10 @@ class DesktopPreferencesRepository(private val context: Context) {
             Win11AccentPreset.valueOf(p[PrefKeys.ACCENT_PRESET] ?: Win11AccentPreset.BLUE.name)
         }.getOrDefault(Win11AccentPreset.BLUE)
 
+        val explorerViewMode = runCatching {
+            ExplorerViewMode.valueOf(p[PrefKeys.EXPLORER_VIEW_MODE] ?: ExplorerViewMode.DETAILS.name)
+        }.getOrDefault(ExplorerViewMode.DETAILS)
+
         return DesktopPreferencesState(
             pinnedPackages = pinnedPackages,
             pinnedDesktopFiles = ws.pinnedItems,
@@ -347,7 +354,9 @@ class DesktopPreferencesRepository(private val context: Context) {
             stickyNotes = ws.stickyNotes,
             focusTasks = prod.focusTasks,
             focusCompletedToday = p[PrefKeys.FOCUS_COMPLETED_TODAY]?.toIntOrNull() ?: 0,
-            terminalFontSizeSp = (p[PrefKeys.TERMINAL_FONT_SIZE_SP]?.toFloatOrNull() ?: 10.5f).coerceIn(8.5f, 18.0f)
+            terminalFontSizeSp = (p[PrefKeys.TERMINAL_FONT_SIZE_SP]?.toFloatOrNull() ?: 10.5f).coerceIn(8.5f, 18.0f),
+            explorerViewMode = explorerViewMode,
+            explorerShowHidden = p[PrefKeys.EXPLORER_SHOW_HIDDEN]?.toBooleanStrictOrNull() ?: false
         )
     }
 
@@ -799,6 +808,12 @@ class DesktopPreferencesRepository(private val context: Context) {
 
     suspend fun setTerminalFontSizeSp(sizeSp: Float) =
         upsertPref(PrefKeys.TERMINAL_FONT_SIZE_SP, sizeSp.coerceIn(8.5f, 18.0f).toString())
+
+    suspend fun setExplorerViewMode(mode: ExplorerViewMode) =
+        upsertPref(PrefKeys.EXPLORER_VIEW_MODE, mode.name)
+
+    suspend fun setExplorerShowHidden(show: Boolean) =
+        upsertPref(PrefKeys.EXPLORER_SHOW_HIDDEN, show.toString())
 
     // Editor Tabs Persistence (Notepad + DeskCode)
     suspend fun loadNotepadTabs(): Pair<List<NotepadTabItem>, String> {

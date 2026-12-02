@@ -230,6 +230,10 @@ class VirtualMouseController(
 
     var isExplorerBoxSelectArmed by mutableStateOf(false)
 
+    var explorerHasModalOpen by mutableStateOf(false)
+
+    var selectedFileExplorerPaths by mutableStateOf<Set<String>>(emptySet())
+
     var explorerMarqueeRect by mutableStateOf<Rect?>(null)
 
     var explorerAutoScrollDelta by mutableStateOf(0f)
@@ -772,28 +776,34 @@ class VirtualMouseController(
 
         if (isExplorerMarqueeActive) {
             val bounds = explorerContentBounds
-            val clampedX = if (bounds != Rect.Zero) nextPos.x.coerceIn(bounds.left, bounds.right) else nextPos.x
-            val clampedY = if (bounds != Rect.Zero) nextPos.y.coerceIn(bounds.top, bounds.bottom) else nextPos.y
-            explorerMarqueeRect = Rect(
-                left = minOf(explorerMarqueeStart.x, clampedX),
-                top = minOf(explorerMarqueeStart.y, clampedY),
-                right = maxOf(explorerMarqueeStart.x, clampedX),
-                bottom = maxOf(explorerMarqueeStart.y, clampedY)
-            )
-            explorerAutoScrollDelta = if (bounds != Rect.Zero && bounds.height > 120f) {
-                val edgeZone = 60f
-                when {
-                    nextPos.y <= bounds.top + edgeZone -> {
-                        val factor = ((bounds.top + edgeZone - nextPos.y) / edgeZone).coerceIn(0.25f, 1.35f)
-                        -16f * factor
+            val dist = kotlin.math.hypot(
+                (nextPos.x - explorerMarqueeStart.x).toDouble(),
+                (nextPos.y - explorerMarqueeStart.y).toDouble()
+            ).toFloat()
+            if (explorerMarqueeRect != null || dist > 12f) {
+                val clampedX = if (bounds != Rect.Zero) nextPos.x.coerceIn(bounds.left, bounds.right) else nextPos.x
+                val clampedY = if (bounds != Rect.Zero) nextPos.y.coerceIn(bounds.top, bounds.bottom) else nextPos.y
+                explorerMarqueeRect = Rect(
+                    left = minOf(explorerMarqueeStart.x, clampedX),
+                    top = minOf(explorerMarqueeStart.y, clampedY),
+                    right = maxOf(explorerMarqueeStart.x, clampedX),
+                    bottom = maxOf(explorerMarqueeStart.y, clampedY)
+                )
+                explorerAutoScrollDelta = if (bounds != Rect.Zero && bounds.height > 120f) {
+                    val edgeZone = 56f
+                    when {
+                        nextPos.y <= bounds.top + edgeZone -> {
+                            val factor = ((bounds.top + edgeZone - nextPos.y) / edgeZone).coerceIn(0.25f, 1.35f)
+                            -16f * factor
+                        }
+                        nextPos.y >= bounds.bottom - edgeZone -> {
+                            val factor = ((nextPos.y - (bounds.bottom - edgeZone)) / edgeZone).coerceIn(0.25f, 1.35f)
+                            16f * factor
+                        }
+                        else -> 0f
                     }
-                    nextPos.y >= bounds.bottom - edgeZone -> {
-                        val factor = ((nextPos.y - (bounds.bottom - edgeZone)) / edgeZone).coerceIn(0.25f, 1.35f)
-                        16f * factor
-                    }
-                    else -> 0f
-                }
-            } else 0f
+                } else 0f
+            }
             refreshCursorAndHoverState()
             return
         }
@@ -971,15 +981,17 @@ class VirtualMouseController(
                     return
                 }
             } else if (topWindow?.third?.appType == DesktopAppType.FILE_EXPLORER &&
+                !explorerHasModalOpen &&
                 explorerContentBounds != Rect.Zero &&
                 explorerContentBounds.contains(pos)
             ) {
-                val hitsItem = fileExplorerItemRegions.values.any { (rect, _) -> rect.contains(pos) }
-                if (isExplorerBoxSelectArmed || !hitsItem) {
+                val hitItem = fileExplorerItemRegions.values.firstOrNull { (rect, _) -> rect.contains(pos) }?.second
+                val hitsSelectedForPayloadDrag = hitItem != null && hitItem.path in selectedFileExplorerPaths
+                if (isExplorerBoxSelectArmed || !hitsSelectedForPayloadDrag) {
                     isLeftButtonHeld = true
                     isExplorerMarqueeActive = true
                     explorerMarqueeStart = pos
-                    explorerMarqueeRect = Rect(pos, pos)
+                    explorerMarqueeRect = null
                     explorerAutoScrollDelta = 0f
                     refreshCursorAndHoverState()
                     return
@@ -1023,7 +1035,7 @@ class VirtualMouseController(
             val rect = explorerMarqueeRect
             explorerMarqueeRect = null
             explorerAutoScrollDelta = 0f
-            val wasSimpleClick = rect == null || (rect.width < 8f && rect.height < 8f)
+            val wasSimpleClick = rect == null || (rect.width < 12f && rect.height < 12f)
             if (wasSimpleClick && (effectiveTarget != null || touchScheduler.acceptsNullTargetInTests)) {
                 performLeftClick(effectiveTarget)
                 return

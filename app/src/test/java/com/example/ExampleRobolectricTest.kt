@@ -728,4 +728,125 @@ class ExampleRobolectricTest {
         shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
         awaitCondition(3000L) { vm2.sessionPhase.value == DesktopSessionPhase.SIGN_IN }
     }
+
+    @Test
+    fun `this pc defaults to home view, hides dotfiles by default, persists view settings, and batch moves or copies files`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm1 = DeskDroidViewModel(app)
+
+        // 1. Default Explorer tab opens cleanly on "This PC"
+        val firstTab = vm1.explorerTabs.value.firstOrNull()
+        assertTrue(firstTab != null && firstTab.showThisPcHome && firstTab.title == "This PC")
+
+        // 2. Hidden files are excluded by default, shown when toggled, and View/Hidden settings persist in Room
+        val testRoot = File(app.filesDir, "this_pc_vis_test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val visibleFile = File(testRoot, "Report.txt").apply { writeText("Visible") }
+        val hiddenFile = File(testRoot, ".secret_cache").apply { writeText("Hidden") }
+        val destFolder = File(testRoot, "ArchiveDest").apply { mkdirs() }
+
+        vm1.loadDirectory(testRoot.absolutePath)
+        awaitCondition(3000L) {
+            vm1.currentDirectory.value == testRoot.absolutePath &&
+                vm1.files.value.any { it.name == "Report.txt" }
+        }
+        assertFalse(vm1.files.value.any { it.name == ".secret_cache" })
+
+        vm1.setExplorerShowHidden(true)
+        vm1.setExplorerViewMode(com.example.model.ExplorerViewMode.TILES)
+        awaitCondition(3000L) {
+            vm1.preferences.value.explorerShowHidden &&
+                vm1.preferences.value.explorerViewMode == com.example.model.ExplorerViewMode.TILES &&
+                vm1.files.value.any { it.name == ".secret_cache" }
+        }
+
+        // Batch copy then batch move into ArchiveDest
+        val copySrc = File(testRoot, "SlideDeck.txt").apply { writeText("Deck") }
+        vm1.copyPathsToFolder(listOf(visibleFile.absolutePath, copySrc.absolutePath), destFolder.absolutePath)
+        awaitCondition(3000L) {
+            File(destFolder, "Report.txt").exists() && File(destFolder, "SlideDeck.txt").exists()
+        }
+
+        val moveTargetDir = File(testRoot, "MovedDest").apply { mkdirs() }
+        vm1.updateSelectedExplorerPaths(setOf(visibleFile.absolutePath, copySrc.absolutePath))
+        vm1.movePathsToFolder(listOf(visibleFile.absolutePath, copySrc.absolutePath), moveTargetDir.absolutePath)
+        awaitCondition(3000L) {
+            File(moveTargetDir, "Report.txt").exists() &&
+                File(moveTargetDir, "SlideDeck.txt").exists() &&
+                !visibleFile.exists() &&
+                !copySrc.exists() &&
+                vm1.selectedExplorerPaths.value.isEmpty()
+        }
+
+        shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+        Thread.sleep(200)
+
+        val vm2 = DeskDroidViewModel(app)
+        awaitCondition(3000L) {
+            vm2.preferences.value.explorerShowHidden &&
+                vm2.preferences.value.explorerViewMode == com.example.model.ExplorerViewMode.TILES
+        }
+        assertTrue(hiddenFile.exists())
+    }
+
+    @Test
+    fun `virtual mouse left drag starts explorer marquee on unselected items and yields on already selected items`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dummyView = View(context).apply { layout(0, 0, 1080, 1920) }
+        val mouse = VirtualMouseController()
+        mouse.updateScreenSize(1080f, 1920f)
+
+        val winRect = Rect(60f, 80f, 960f, 1000f)
+        val contentRect = Rect(220f, 180f, 940f, 960f)
+        mouse.registerWindowRegion(
+            50,
+            winRect,
+            RightClickTarget.WindowFrame("win_files", DesktopAppType.FILE_EXPLORER, "This PC")
+        )
+        mouse.explorerContentBounds = contentRect
+
+        val unselectedNode = com.example.model.FileItemNode(
+            name = "Photo.jpg",
+            path = "/storage/emulated/0/Photo.jpg",
+            isDirectory = false,
+            sizeBytes = 1024L,
+            lastModified = 1L,
+            extension = "jpg",
+            category = com.example.model.FileMimeCategory.IMAGE
+        )
+        val selectedNode = com.example.model.FileItemNode(
+            name = "Notes.txt",
+            path = "/storage/emulated/0/Notes.txt",
+            isDirectory = false,
+            sizeBytes = 512L,
+            lastModified = 1L,
+            extension = "txt",
+            category = com.example.model.FileMimeCategory.TEXT
+        )
+        mouse.registerFileExplorerItemRegion(Rect(240f, 200f, 900f, 260f), unselectedNode)
+        mouse.registerFileExplorerItemRegion(Rect(240f, 280f, 900f, 340f), selectedNode)
+        mouse.selectedFileExplorerPaths = setOf(selectedNode.path)
+
+        // 1. Pressing & dragging >= 12px over an UNSELECTED item starts Explorer marquee selection
+        mouse.snapCursorTo(Offset(350f, 230f))
+        mouse.beginLeftPress(dummyView)
+        assertTrue(mouse.isExplorerMarqueeActive)
+        assertEquals(null, mouse.explorerMarqueeRect)
+
+        mouse.moveBy(Offset(140f, 110f), 1f, dummyView)
+        assertTrue(mouse.explorerMarqueeRect != null)
+        assertTrue(mouse.explorerMarqueeRect!!.width >= 100f)
+        mouse.endLeftPress(dummyView)
+        assertFalse(mouse.isExplorerMarqueeActive)
+        assertEquals(null, mouse.explorerMarqueeRect)
+
+        // 2. Pressing & dragging over an ALREADY SELECTED item does NOT hijack as marquee (allows payload drag)
+        mouse.snapCursorTo(Offset(350f, 310f))
+        mouse.beginLeftPress(dummyView)
+        assertFalse(mouse.isExplorerMarqueeActive)
+        mouse.endLeftPress(dummyView)
+    }
 }
+

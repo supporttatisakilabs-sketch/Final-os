@@ -1,13 +1,14 @@
 package com.example.system.terminal
 
 import android.content.Context
-import com.example.model.AnsiTerminalLine
+import com.example.data.db.TermuxDatabaseStore
 import com.example.model.NanoEditorState
 import com.example.model.SystemTelemetry
 import com.example.model.TerminalBootstrapStatus
 import com.example.model.TerminalProfile
 import com.example.model.TerminalTabSession
 import com.example.model.TerminalUiState
+import com.example.model.TermuxEngineMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,10 +35,19 @@ class TerminalShellEngine(
     private val onDeskDroidBridge: (String) -> List<String>?,
     var onTabsOrOutputChanged: ((List<TerminalTabSession>, String) -> Unit)? = null,
     var onCommandRecorded: ((String) -> Unit)? = null,
-    var onFontSizeChanged: ((Float) -> Unit)? = null
+    var onFontSizeChanged: ((Float) -> Unit)? = null,
+    var onRequestPermission: ((String) -> Unit)? = null,
+    var onOpenTarget: ((String, Boolean) -> Unit)? = null
 ) {
-    val packageManager = TermuxPackageManager(context)
-    private val userspaceTools = UserspaceCliTools(context, packageManager)
+    val dbStore = TermuxDatabaseStore(context)
+    val packageManager = TermuxPackageManager(context, dbStore)
+    val apiBridge = TermuxApiBridge(
+        context = context,
+        onRequestPermission = { perm -> onRequestPermission?.invoke(perm) },
+        onOpenUrlOrFile = { target, isUrl -> onOpenTarget?.invoke(target, isUrl) }
+    )
+    private val userspaceTools = UserspaceCliTools(context, packageManager, apiBridge)
+    val nativeRuntime = TermuxNativeRuntime(context, packageManager.getOkHttpClient(), dbStore, apiBridge)
 
     private data class RuntimeSessionData(
         var cwd: File,
@@ -54,6 +64,56 @@ class TerminalShellEngine(
     private val _uiState = MutableStateFlow(TerminalUiState())
     val uiState: StateFlow<TerminalUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var latestTelemetry: SystemTelemetry = SystemTelemetry()
+
+    init {
+        observeRoomCatalogFlows()
+    }
+
+    private fun observeRoomCatalogFlows() {
+        scope.launch {
+            dbStore.packagesFlow.collect { pkgs ->
+                _uiState.update {
+                    it.copy(
+                        packageCatalog = pkgs,
+                        installedPackagesCount = pkgs.count { p -> p.isInstalled },
+                        availablePackagesCount = pkgs.size
+                    )
+                }
+            }
+        }
+        scope.launch {
+            dbStore.reposFlow.collect { repos ->
+                val lastTs = repos.maxOfOrNull { it.lastSyncedAt } ?: 0L
+                val label = if (lastTs <= 0L) "Cached catalog (Room)"
+                else SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(lastTs))
+                _uiState.update { it.copy(repos = repos, repoLastSyncedLabel = label) }
+            }
+        }
+        scope.launch {
+            dbStore.envVarsFlow.collect { persistedEnv ->
+                _uiState.update { it.copy(persistedEnvVars = persistedEnv) }
+                sessionRuntime.values.forEach { rt ->
+                    persistedEnv.forEach { (k, v) -> rt.envVars.putIfAbsent(k, v) }
+                }
+            }
+        }
+        scope.launch {
+            dbStore.aliasesFlow.collect { persistedAliases ->
+                _uiState.update { it.copy(persistedAliases = persistedAliases) }
+                sessionRuntime.values.forEach { rt ->
+                    persistedAliases.forEach { (k, v) -> rt.aliases.putIfAbsent(k, v) }
+                }
+            }
+        }
+    }
+
+    fun shutdown() {
+        sessionRuntime.keys.toList().forEach { interruptActiveProcess(it, silent = true) }
+        apiBridge.shutdown()
+    }
+
     fun setFontSizeSp(sizeSp: Float) {
         val clamped = sizeSp.coerceIn(8.5f, 18.0f)
         _uiState.update { it.copy(fontSizeSp = clamped) }
@@ -69,13 +129,19 @@ class TerminalShellEngine(
             _uiState.update { it.copy(fontSizeSp = clampedFont) }
             return
         }
-        val aliases = loadAliasesFromBashrc()
+        val persistedAliases = dbStore.getAliasesBlocking()
+        val aliases = (loadAliasesFromBashrc() + persistedAliases).toMutableMap()
+        val persistedEnv = dbStore.getEnvVarsBlocking()
         savedTabs.forEach { tab ->
-            val dir = File(tab.cwd).takeIf { it.exists() && it.isDirectory } ?: packageManager.homeDir.apply { mkdirs() }
+            val dir = File(tab.cwd).takeIf { it.exists() && it.isDirectory }
+                ?: packageManager.homeDir.apply { mkdirs() }
             if (!sessionRuntime.containsKey(tab.id)) {
+                val env = buildDefaultEnvVars(dir)
+                env.putAll(persistedEnv)
+                env["PWD"] = dir.absolutePath
                 sessionRuntime[tab.id] = RuntimeSessionData(
                     cwd = dir,
-                    envVars = buildDefaultEnvVars(dir),
+                    envVars = env,
                     aliases = aliases.toMutableMap()
                 )
             }
@@ -113,21 +179,48 @@ class TerminalShellEngine(
                 it.copy(
                     bootstrapStatus = TerminalBootstrapStatus.INITIALIZING,
                     bootstrapProgress = 0.05f,
-                    bootstrapStepLabel = "Initializing Termux environment...",
+                    bootstrapStepLabel = "Initializing Room-backed Termux environment...",
                     bootstrapError = null
                 )
             }
+            apiBridge.startLoopbackBridgeIfNeeded { latestTelemetry }
+
             val result = packageManager.bootstrapIfNeeded(forceReset) { progress, step ->
                 _uiState.update {
                     it.copy(bootstrapProgress = progress, bootstrapStepLabel = step)
                 }
             }
             result.onSuccess {
-                val catalog = packageManager.loadCatalog()
+                val defaultEnv = mapOf(
+                    "TERM" to "xterm-256color",
+                    "LANG" to "en_US.UTF-8",
+                    "EDITOR" to "nano",
+                    "USER" to "u0_a104"
+                )
+                val defaultAliases = loadAliasesFromBashrc()
+                dbStore.seedEnvVarsIfEmpty(defaultEnv)
+                dbStore.seedAliasesIfEmpty(defaultAliases)
+
+                val nativeReady = withContext(Dispatchers.IO) { nativeRuntime.isNativeRootfsReady() }
+                val prootVerified = if (nativeReady) {
+                    withContext(Dispatchers.IO) { nativeRuntime.verifyPRootExecWorks() }
+                } else false
+
+                val catalog = dbStore.getAllPackages()
+                val mode = if (prootVerified) TermuxEngineMode.NATIVE_PROOT else TermuxEngineMode.BUILTIN_ENGINE
+                val nativeStatus = when {
+                    prootVerified -> "Native PRoot active (${nativeRuntime.termuxArch()})"
+                    nativeReady -> "Bootstrap extracted; kernel blocked execve() -> Built-in Engine active"
+                    else -> "Built-in Engine active (Native PRoot rootfs not downloaded)"
+                }
                 _uiState.update {
                     it.copy(
                         bootstrapStatus = TerminalBootstrapStatus.READY,
                         bootstrapProgress = 1f,
+                        engineMode = mode,
+                        nativeRootfsInstalled = nativeReady,
+                        nativeRootfsStatusLabel = nativeStatus,
+                        packageCatalog = catalog,
                         installedPackagesCount = catalog.count { p -> p.isInstalled },
                         availablePackagesCount = catalog.size,
                         repoLastSyncedLabel = packageManager.getLastSyncedLabel()
@@ -147,6 +240,153 @@ class TerminalShellEngine(
         }
     }
 
+    fun toggleEngineMode() {
+        val current = _uiState.value.engineMode
+        if (current == TermuxEngineMode.NATIVE_PROOT) {
+            _uiState.update {
+                it.copy(
+                    engineMode = TermuxEngineMode.BUILTIN_ENGINE,
+                    nativeRootfsStatusLabel = "Built-in Engine selected manually"
+                )
+            }
+            return
+        }
+        scope.launch {
+            val ready = withContext(Dispatchers.IO) { nativeRuntime.isNativeRootfsReady() }
+            if (!ready) {
+                _uiState.update {
+                    it.copy(
+                        engineMode = TermuxEngineMode.BUILTIN_ENGINE,
+                        nativeRootfsStatusLabel = "Download Native PRoot Rootfs first (~35 MB)"
+                    )
+                }
+                return@launch
+            }
+            val works = withContext(Dispatchers.IO) { nativeRuntime.verifyPRootExecWorks() }
+            if (works) {
+                _uiState.update {
+                    it.copy(
+                        engineMode = TermuxEngineMode.NATIVE_PROOT,
+                        nativeRootfsInstalled = true,
+                        nativeRootfsStatusLabel = "Native PRoot active (${nativeRuntime.termuxArch()})"
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        engineMode = TermuxEngineMode.BUILTIN_ENGINE,
+                        nativeRootfsInstalled = true,
+                        nativeRootfsStatusLabel = "Kernel SELinux blocked PRoot execve(); using Built-in Engine"
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerNativeBootstrapInstall() {
+        if (_uiState.value.nativeRootfsDownloading) return
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    nativeRootfsDownloading = true,
+                    nativeRootfsProgress = 0.02f,
+                    nativeRootfsStatusLabel = "Preparing Termux native bootstrap..."
+                )
+            }
+            apiBridge.startLoopbackBridgeIfNeeded { latestTelemetry }
+            val result = nativeRuntime.installNativeBootstrap { progress, step ->
+                _uiState.update {
+                    it.copy(nativeRootfsProgress = progress, nativeRootfsStatusLabel = step)
+                }
+            }
+            result.onSuccess { msg ->
+                val prootWorks = withContext(Dispatchers.IO) { nativeRuntime.verifyPRootExecWorks() }
+                _uiState.update {
+                    it.copy(
+                        nativeRootfsDownloading = false,
+                        nativeRootfsInstalled = nativeRuntime.isNativeRootfsReady(),
+                        nativeRootfsProgress = 1f,
+                        engineMode = if (prootWorks) TermuxEngineMode.NATIVE_PROOT else TermuxEngineMode.BUILTIN_ENGINE,
+                        nativeRootfsStatusLabel = msg
+                    )
+                }
+                val tabId = _uiState.value.activeTabId
+                if (tabId.isNotBlank()) {
+                    appendLines(tabId, listOf(AnsiParser.green("[Termux Bootstrap] $msg")))
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        nativeRootfsDownloading = false,
+                        nativeRootfsProgress = 0f,
+                        nativeRootfsStatusLabel = "Native install failed: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncRepositoriesNow() {
+        if (_uiState.value.repoSyncInProgress) return
+        scope.launch {
+            _uiState.update { it.copy(repoSyncInProgress = true) }
+            val op = packageManager.syncRepositories()
+            _uiState.update {
+                it.copy(
+                    repoSyncInProgress = false,
+                    repoLastSyncedLabel = packageManager.getLastSyncedLabel()
+                )
+            }
+            val tabId = _uiState.value.activeTabId
+            if (tabId.isNotBlank()) {
+                appendLines(tabId, op.lines)
+            }
+        }
+    }
+
+    fun installPackageFromUi(pkgName: String) {
+        submitInput("pkg install -y $pkgName", latestTelemetry, allowTerminalPolicy = true)
+    }
+
+    fun removePackageFromUi(pkgName: String) {
+        submitInput("pkg remove -y $pkgName", latestTelemetry, allowTerminalPolicy = true)
+    }
+
+    fun upsertEnvVarFromUi(key: String, value: String) {
+        val cleanKey = key.trim()
+        if (cleanKey.isBlank()) return
+        sessionRuntime.values.forEach { it.envVars[cleanKey] = value }
+        scope.launch { dbStore.setEnvVar(cleanKey, value) }
+    }
+
+    fun removeEnvVarFromUi(key: String) {
+        sessionRuntime.values.forEach { it.envVars.remove(key) }
+        scope.launch { dbStore.removeEnvVar(key) }
+    }
+
+    fun upsertAliasFromUi(name: String, command: String) {
+        val cleanName = name.trim()
+        val cleanCmd = command.trim()
+        if (cleanName.isBlank() || cleanCmd.isBlank()) return
+        sessionRuntime.values.forEach { it.aliases[cleanName] = cleanCmd }
+        scope.launch { dbStore.setAlias(cleanName, cleanCmd) }
+    }
+
+    fun removeAliasFromUi(name: String) {
+        sessionRuntime.values.forEach { it.aliases.remove(name) }
+        scope.launch { dbStore.removeAlias(name) }
+    }
+
+    fun clearHistoryFromUi() {
+        scope.launch {
+            dbStore.clearHistory()
+            _uiState.update { state ->
+                state.copy(tabs = state.tabs.map { it.copy(commandHistory = emptyList()) })
+            }
+            notifyTabsChanged()
+        }
+    }
+
     fun openNewTab(
         profile: TerminalProfile = TerminalProfile.TERMUX_BASH,
         initialDirPath: String? = null
@@ -159,7 +399,9 @@ class TerminalShellEngine(
             packageManager.homeDir.apply { mkdirs() }
         }
         val env = buildDefaultEnvVars(startCwd)
-        val aliases = loadAliasesFromBashrc()
+        env.putAll(dbStore.getEnvVarsBlocking())
+        env["PWD"] = startCwd.absolutePath
+        val aliases = (loadAliasesFromBashrc() + dbStore.getAliasesBlocking()).toMutableMap()
         sessionRuntime[tabId] = RuntimeSessionData(cwd = startCwd, envVars = env, aliases = aliases)
 
         val banner = buildWelcomeBanner(profile)
@@ -233,12 +475,7 @@ class TerminalShellEngine(
     }
 
     fun consumeSingleTapModifiers() {
-        _uiState.update { s ->
-            s.copy(
-                ctrlArmed = s.ctrlLocked,
-                altArmed = s.altLocked
-            )
-        }
+        _uiState.update { s -> s.copy(ctrlArmed = s.ctrlLocked, altArmed = s.altLocked) }
     }
 
     fun interruptActiveProcess(tabId: String = _uiState.value.activeTabId, silent: Boolean = false) {
@@ -314,8 +551,13 @@ class TerminalShellEngine(
         val isFirstWord = !trimmedLeft.contains(' ')
         val candidates = if (isFirstWord) {
             val pkgCmds = packageManager.loadCatalog().filter { it.isInstalled }.flatMap { it.provides }
-            val builtins = listOf("help", "pkg", "apt", "dpkg", "cd", "ls", "ll", "cat", "pwd", "clear", "export", "alias", "which", "history", "systeminfo", "tasklist", "apps", "open")
-            (pkgCmds + builtins).distinct().filter { it.startsWith(token) }.sorted()
+            val builtins = listOf(
+                "help", "pkg", "apt", "dpkg", "cd", "ls", "ll", "cat", "pwd", "clear",
+                "export", "unset", "alias", "which", "history", "python", "node", "git",
+                "sed", "awk", "jq", "sqlite3", "termux-battery-status", "termux-clipboard-get",
+                "termux-toast", "termux-notification", "systeminfo", "tasklist", "apps", "open"
+            )
+            (pkgCmds + builtins + rt.aliases.keys).distinct().filter { it.startsWith(token) }.sorted()
         } else {
             val parentPart = if (token.contains('/')) token.substringBeforeLast('/') else ""
             val prefixName = if (token.contains('/')) token.substringAfterLast('/') else token
@@ -349,11 +591,11 @@ class TerminalShellEngine(
         allowTerminalPolicy: Boolean,
         tabId: String = _uiState.value.activeTabId
     ) {
+        latestTelemetry = telemetry
         val rt = sessionRuntime[tabId] ?: return
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
         clearAutocompleteSuggestions()
 
-        // 1. Pending pkg/apt [Y/n] confirmation
         val pendingPkgCmd = rt.pendingConfirmCommand
         if (pendingPkgCmd != null) {
             val answer = rawInput.trim().lowercase()
@@ -368,7 +610,6 @@ class TerminalShellEngine(
             return
         }
 
-        // 2. Active running subprocess stdin
         val activeWriter = rt.activeStdin
         if (tab.isRunningProcess && activeWriter != null) {
             appendLines(tabId, listOf(rawInput))
@@ -413,7 +654,7 @@ class TerminalShellEngine(
             runCatching { File(packageManager.homeDir, ".bash_history").appendText("$cmd\n") }
             onCommandRecorded?.invoke(cmd)
             updateTab(tabId) { t ->
-                val updatedHist = (t.commandHistory + cmd).takeLast(150)
+                val updatedHist = (t.commandHistory + cmd).takeLast(500)
                 t.copy(commandHistory = updatedHist)
             }
         }
@@ -421,12 +662,39 @@ class TerminalShellEngine(
         val job = scope.launch {
             updateTab(tabId) { it.copy(isRunningProcess = true, runningCommandLabel = cmd.substringBefore(' ')) }
             try {
-                val segments = splitChainedCommands(cmd)
-                var lastExit = 0
-                for ((op, segment) in segments) {
-                    if (op == "&&" && lastExit != 0) continue
-                    if (op == "||" && lastExit == 0) continue
-                    lastExit = executePipelineSegment(tabId, rt, segment, telemetry)
+                val useProot = _uiState.value.engineMode == TermuxEngineMode.NATIVE_PROOT && nativeRuntime.isNativeRootfsReady()
+                if (ShellCommandParser.looksLikeCompoundBashScript(cmd)) {
+                    if (useProot) {
+                        val (_, lines) = withContext(Dispatchers.IO) {
+                            nativeRuntime.runPRootCommandSync(
+                                command = cmd,
+                                cwd = rt.cwd,
+                                envVars = rt.envVars,
+                                aliases = rt.aliases
+                            )
+                        }
+                        appendLines(tabId, lines)
+                    } else {
+                        val evaluator = BashScriptEvaluator(
+                            resolvePath = { p -> packageManager.resolveTerminalPath(p, rt.cwd.absolutePath) },
+                            envProvider = { rt.envVars },
+                            aliasProvider = { rt.aliases },
+                            executePipeline = { line, stdin ->
+                                executePipelineCapturing(tabId, rt, line, telemetry, stdin)
+                            }
+                        )
+                        val (_, lines) = evaluator.evaluateScript(cmd)
+                        appendLines(tabId, lines)
+                    }
+                } else {
+                    val segments = ShellCommandParser.splitChainedCommands(cmd)
+                    var lastExit = 0
+                    for ((op, segment) in segments) {
+                        if (op == "&&" && lastExit != 0) continue
+                        if (op == "||" && lastExit == 0) continue
+                        lastExit = executePipelineSegment(tabId, rt, segment, telemetry, streamOutput = true).first
+                        rt.envVars["?"] = lastExit.toString()
+                    }
                 }
             } finally {
                 refreshPackageCounts()
@@ -436,29 +704,52 @@ class TerminalShellEngine(
         rt.activeJob = job
     }
 
+    private suspend fun executePipelineCapturing(
+        tabId: String,
+        rt: RuntimeSessionData,
+        segment: String,
+        telemetry: SystemTelemetry,
+        initialStdin: String?
+    ): Pair<Int, List<String>> = executePipelineSegment(
+        tabId = tabId,
+        rt = rt,
+        segment = segment,
+        telemetry = telemetry,
+        streamOutput = false,
+        initialStdin = initialStdin
+    )
+
     private suspend fun executePipelineSegment(
         tabId: String,
         rt: RuntimeSessionData,
         segment: String,
-        telemetry: SystemTelemetry
-    ): Int {
-        // Check redirection (> or >>) outside quotes
-        val (cmdWithoutRedirect, redirectTarget, appendMode) = extractRedirection(segment)
-        val pipeParts = splitByPipeOutsideQuotes(cmdWithoutRedirect)
-        var pipedInput: String? = null
+        telemetry: SystemTelemetry,
+        streamOutput: Boolean,
+        initialStdin: String? = null
+    ): Pair<Int, List<String>> {
+        val redir = ShellCommandParser.extractRedirections(segment)
+        val resolvePath: (String) -> File = { p -> packageManager.resolveTerminalPath(p, rt.cwd.absolutePath) }
+        val pipeParts = ShellCommandParser.splitByPipeOutsideQuotes(redir.command)
+        var pipedInput: String? = if (redir.stdinFile != null) {
+            val f = resolvePath(redir.stdinFile)
+            if (f.exists() && f.isFile) f.readText() else null
+        } else {
+            initialStdin
+        }
         var lastExit = 0
+        val finalCaptured = mutableListOf<String>()
 
         for ((idx, stageRaw) in pipeParts.withIndex()) {
             val isLastStage = idx == pipeParts.lastIndex
-            val stageExpanded = expandAliasesAndEnv(stageRaw.trim(), rt)
-            val tokens = tokenizeShellArgs(stageExpanded)
+            val stageExpanded = ShellCommandParser.expandAliasesAndEnv(stageRaw.trim(), rt.envVars, rt.aliases)
+            val rawTokens = ShellCommandParser.tokenizeShellArgs(stageExpanded)
+            val tokens = ShellCommandParser.expandTokenGlobs(rawTokens, resolvePath)
             if (tokens.isEmpty()) continue
 
             val verb = tokens[0]
             val args = tokens.drop(1)
+            val captureOutput = !streamOutput || !isLastStage || redir.stdoutFile != null || redir.stderrFile != null
 
-            // Capture output if feeding into a pipe or redirecting to a file
-            val captureOutput = !isLastStage || redirectTarget != null
             val stageResult = runSingleCommand(
                 tabId = tabId,
                 rt = rt,
@@ -471,18 +762,23 @@ class TerminalShellEngine(
             )
             lastExit = stageResult.exitCode
             pipedInput = stageResult.capturedLines.joinToString("\n")
-            if (captureOutput && isLastStage && redirectTarget != null) {
-                val outFile = packageManager.resolveTerminalPath(redirectTarget, rt.cwd.absolutePath)
-                withContext(Dispatchers.IO) {
-                    outFile.parentFile?.mkdirs()
-                    val textToWrite = (pipedInput ?: "") + if (pipedInput.isNullOrEmpty()) "" else "\n"
-                    if (appendMode) outFile.appendText(textToWrite) else outFile.writeText(textToWrite)
+            if (isLastStage) {
+                if (redir.stdoutFile != null) {
+                    val outFile = resolvePath(redir.stdoutFile)
+                    withContext(Dispatchers.IO) {
+                        outFile.parentFile?.mkdirs()
+                        val capturedOut = pipedInput.orEmpty()
+                        val textToWrite = if (capturedOut.isEmpty()) "" else "$capturedOut\n"
+                        if (redir.stdoutAppend) outFile.appendText(textToWrite) else outFile.writeText(textToWrite)
+                    }
+                } else if (streamOutput && stageResult.capturedLines.isNotEmpty()) {
+                    appendLines(tabId, stageResult.capturedLines)
+                } else if (!streamOutput) {
+                    finalCaptured.addAll(stageResult.capturedLines)
                 }
-            } else if (!captureOutput && stageResult.capturedLines.isNotEmpty()) {
-                appendLines(tabId, stageResult.capturedLines)
             }
         }
-        return lastExit
+        return lastExit to finalCaptured
     }
 
     private data class SingleCmdResult(
@@ -501,6 +797,8 @@ class TerminalShellEngine(
         streamDirectly: Boolean
     ): SingleCmdResult {
         val resolvePath: (String) -> File = { path -> packageManager.resolveTerminalPath(path, rt.cwd.absolutePath) }
+        val nativeReady = nativeRuntime.isNativeRootfsReady()
+        val useProot = _uiState.value.engineMode == TermuxEngineMode.NATIVE_PROOT && nativeReady
 
         when (verb) {
             "clear", "cls" -> {
@@ -513,6 +811,8 @@ class TerminalShellEngine(
             }
             "help" -> return SingleCmdResult(buildHelpLines())
             "pwd" -> return SingleCmdResult(listOf(rt.cwd.absolutePath))
+            "true", ":" -> return SingleCmdResult(emptyList(), 0)
+            "false" -> return SingleCmdResult(emptyList(), 1)
             "cd" -> {
                 val destArg = args.firstOrNull() ?: "~"
                 val target = resolvePath(destArg)
@@ -535,12 +835,25 @@ class TerminalShellEngine(
                 }
             }
             "export" -> {
+                if (args.isEmpty()) {
+                    return SingleCmdResult(rt.envVars.entries.map { "declare -x ${it.key}=\"${it.value}\"" })
+                }
                 args.forEach { entry ->
                     if (entry.contains('=')) {
                         val k = entry.substringBefore('=').trim()
-                        val v = entry.substringAfter('=').trim()
-                        rt.envVars[k] = v
+                        val v = entry.substringAfter('=').trim().trim('"', '\'')
+                        if (k.isNotBlank()) {
+                            rt.envVars[k] = v
+                            dbStore.setEnvVar(k, v)
+                        }
                     }
+                }
+                return SingleCmdResult(emptyList(), 0)
+            }
+            "unset" -> {
+                args.forEach { k ->
+                    rt.envVars.remove(k)
+                    dbStore.removeEnvVar(k)
                 }
                 return SingleCmdResult(emptyList(), 0)
             }
@@ -551,13 +864,21 @@ class TerminalShellEngine(
                 }
                 args.forEach { a ->
                     if (a.contains('=')) {
-                        rt.aliases[a.substringBefore('=').trim()] = a.substringAfter('=').trim()
+                        val k = a.substringBefore('=').trim()
+                        val v = a.substringAfter('=').trim().trim('\'', '"')
+                        if (k.isNotBlank()) {
+                            rt.aliases[k] = v
+                            dbStore.setAlias(k, v)
+                        }
                     }
                 }
                 return SingleCmdResult(emptyList(), 0)
             }
             "unalias" -> {
-                args.forEach { rt.aliases.remove(it) }
+                args.forEach { k ->
+                    rt.aliases.remove(k)
+                    dbStore.removeAlias(k)
+                }
                 return SingleCmdResult(emptyList(), 0)
             }
             "history" -> {
@@ -566,40 +887,100 @@ class TerminalShellEngine(
             }
             "which", "type" -> {
                 val target = args.firstOrNull().orEmpty()
+                val nativeBin = File(nativeRuntime.binDir, target)
                 val bin = File(packageManager.binDir, target)
                 val sysBin = File("/system/bin", target)
                 return when {
                     target in rt.aliases -> SingleCmdResult(listOf("$target: aliased to '${rt.aliases[target]}'"))
+                    useProot && nativeBin.exists() -> SingleCmdResult(listOf("/data/data/com.termux/files/usr/bin/$target"))
                     bin.exists() -> SingleCmdResult(listOf(bin.absolutePath))
                     sysBin.exists() -> SingleCmdResult(listOf(sysBin.absolutePath))
                     else -> SingleCmdResult(listOf(AnsiParser.red("$target not found")), 1)
                 }
             }
+            "nano" -> {
+                if (!packageManager.isCommandAvailable("nano")) {
+                    return SingleCmdResult(listOf(AnsiParser.yellow("The program nano is not installed. Install it by executing:\n pkg install nano")), 127)
+                }
+                val fileArg = args.firstOrNull() ?: "untitled.txt"
+                val file = resolvePath(fileArg)
+                val initial = if (file.exists() && file.isFile) file.readText() else ""
+                updateTab(tabId) {
+                    it.copy(nanoEditor = NanoEditorState(filePath = file.absolutePath, displayName = file.name, content = initial))
+                }
+                return SingleCmdResult(emptyList(), 0)
+            }
+            "pkg", "apt", "apt-get" -> {
+                val op = packageManager.handlePkgOrAptCommand(verb, args, nativeRootfsActive = nativeReady)
+                if (op.pendingConfirmCommand != null && op.requiresConfirmationPrompt != null) {
+                    rt.pendingConfirmCommand = op.pendingConfirmCommand
+                    updateTab(tabId) { it.copy(awaitingStdinPrompt = op.requiresConfirmationPrompt) }
+                }
+                return SingleCmdResult(op.lines, op.exitCode)
+            }
+            "dpkg", "dpkg-deb" -> {
+                val op = packageManager.handleDpkgCommand(args, resolvePath, nativeRootfsActive = nativeReady)
+                return SingleCmdResult(op.lines, op.exitCode)
+            }
+        }
+
+        // DeskDroid Windows 11 OS Bridge (open, apps, systeminfo, tasklist, ipconfig, web, shutdown, lock, restart, gpedit)
+        val bridgeLines = onDeskDroidBridge(rawLine)
+        if (bridgeLines != null) {
+            return SingleCmdResult(bridgeLines, 0)
+        }
+
+        // Execute bash/sh scripts (e.g. `bash myscript.sh arg1` or `./myscript.sh`)
+        if ((verb == "bash" || verb == "sh") && args.firstOrNull()?.endsWith(".sh") == true) {
+            return executeShellScriptFile(tabId, rt, args.first(), args.drop(1), stdinText, telemetry, useProot, streamDirectly)
+        }
+        if ((verb.startsWith("./") || verb.startsWith("/")) && verb.endsWith(".sh")) {
+            return executeShellScriptFile(tabId, rt, verb, args, stdinText, telemetry, useProot, streamDirectly)
+        }
+        if ((verb == "bash" || verb == "sh") && args.firstOrNull() == "-c" && args.size >= 2) {
+            val inlineScript = args.drop(1).joinToString(" ")
+            return if (useProot) {
+                runInPRoot(tabId, rt, inlineScript, stdinText, streamDirectly)
+            } else {
+                val evaluator = BashScriptEvaluator(resolvePath, { rt.envVars }, { rt.aliases }) { line, s ->
+                    executePipelineCapturing(tabId, rt, line, telemetry, s)
+                }
+                val (code, out) = evaluator.evaluateScript(inlineScript, emptyList(), stdinText)
+                SingleCmdResult(out, code)
+            }
+        }
+
+        // In Native PRoot mode, prefer authentic Termux ARM64 ELF binaries when installed in termux_root/usr/bin
+        if (useProot && !apiBridge.isHandledCommand(verb) && File(nativeRuntime.binDir, verb).exists()) {
+            return runInPRoot(tabId, rt, rawLine, stdinText, streamDirectly)
+        }
+
+        // Userspace / Built-in Engine Commands (including Termux-API, Python 3, Node V8, Git, SQLite3, jq, sed, awk, etc.)
+        if (userspaceTools.isHandledTool(verb)) {
+            val isOptionalPackageTool = verb in setOf("jq", "sqlite3", "cowsay", "figlet", "neofetch", "screenfetch", "tree", "htop")
+            if (isOptionalPackageTool && !packageManager.isCommandAvailable(verb)) {
+                val ownerPkg = packageManager.defaultCatalog().firstOrNull { verb == it.name || verb in it.provides }?.name ?: verb
+                return SingleCmdResult(
+                    listOf(
+                        AnsiParser.yellow("The program $verb is not installed. Install it by executing:"),
+                        " ${AnsiParser.cyan("pkg install $ownerPkg")}"
+                    ),
+                    127
+                )
+            }
+            val res = userspaceTools.execute(verb, args, stdinText, rt.cwd, rt.envVars, telemetry, resolvePath)
+            return SingleCmdResult(res.lines, res.exitCode)
+        }
+
+        // Built-in core POSIX commands when not routed to PRoot
+        when (verb) {
             "echo" -> return SingleCmdResult(listOf(args.joinToString(" ")))
             "whoami" -> return SingleCmdResult(listOf(rt.envVars["USER"] ?: "u0_a104"))
             "date" -> return SingleCmdResult(listOf(SimpleDateFormat("EEE MMM dd HH:mm:ss z yyyy", Locale.US).format(Date())))
             "ls", "dir" -> return SingleCmdResult(runLs(args, rt.cwd, resolvePath))
-            "cat" -> {
-                if (args.isEmpty()) {
-                    return if (stdinText != null) SingleCmdResult(stdinText.split('\n'))
-                    else SingleCmdResult(listOf("Usage: cat <file>"), 1)
-                }
-                val out = mutableListOf<String>()
-                var code = 0
-                args.filterNot { it.startsWith("-") }.forEach { path ->
-                    val f = resolvePath(path)
-                    if (!f.exists() || f.isDirectory) {
-                        out.add(AnsiParser.red("cat: $path: No such file or is directory"))
-                        code = 1
-                    } else {
-                        out.addAll(f.readLines().take(400))
-                    }
-                }
-                return SingleCmdResult(out, code)
-            }
+            "cat" -> return SingleCmdResult(runCat(args, stdinText, resolvePath))
             "mkdir" -> {
-                val targets = args.filterNot { it.startsWith("-") }
-                targets.forEach { resolvePath(it).mkdirs() }
+                args.filterNot { it.startsWith("-") }.forEach { resolvePath(it).mkdirs() }
                 return SingleCmdResult(emptyList(), 0)
             }
             "touch" -> {
@@ -612,12 +993,9 @@ class TerminalShellEngine(
             }
             "rm" -> {
                 val recursive = args.any { it.contains('r') || it.contains('R') }
-                val targets = args.filterNot { it.startsWith("-") }
-                targets.forEach { path ->
+                args.filterNot { it.startsWith("-") }.forEach { path ->
                     val f = resolvePath(path)
-                    if (f.exists()) {
-                        if (f.isDirectory && recursive) f.deleteRecursively() else f.delete()
-                    }
+                    if (f.exists()) if (f.isDirectory && recursive) f.deleteRecursively() else f.delete()
                 }
                 return SingleCmdResult(emptyList(), 0)
             }
@@ -664,63 +1042,74 @@ class TerminalShellEngine(
                 val wordCount = text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
                 return SingleCmdResult(listOf("  $lineCount  $wordCount  ${text.length} ${fileArg ?: ""}"))
             }
-            "nano" -> {
-                if (!packageManager.isCommandAvailable("nano")) {
-                    return SingleCmdResult(listOf(AnsiParser.yellow("The program nano is not installed. Install it by executing:\n pkg install nano")), 127)
-                }
-                val fileArg = args.firstOrNull() ?: "untitled.txt"
-                val file = resolvePath(fileArg)
-                val initial = if (file.exists() && file.isFile) file.readText() else ""
-                updateTab(tabId) {
-                    it.copy(
-                        nanoEditor = NanoEditorState(
-                            filePath = file.absolutePath,
-                            displayName = file.name,
-                            content = initial
-                        )
-                    )
-                }
-                return SingleCmdResult(emptyList(), 0)
-            }
-            "pkg", "apt", "apt-get" -> {
-                val op = packageManager.handlePkgOrAptCommand(verb, args)
-                if (op.pendingConfirmCommand != null && op.requiresConfirmationPrompt != null) {
-                    rt.pendingConfirmCommand = op.pendingConfirmCommand
-                    updateTab(tabId) { it.copy(awaitingStdinPrompt = op.requiresConfirmationPrompt) }
-                }
-                return SingleCmdResult(op.lines, op.exitCode)
-            }
-            "dpkg", "dpkg-deb" -> {
-                val op = packageManager.handleDpkgCommand(args, resolvePath)
-                return SingleCmdResult(op.lines, op.exitCode)
-            }
         }
 
-        // Userspace CLI Tools (check if package is installed for optional tools)
-        if (userspaceTools.isHandledTool(verb)) {
-            val isOptionalPackageTool = verb in setOf("jq", "sqlite3", "cowsay", "figlet", "neofetch", "screenfetch", "tree", "htop", "python", "python3", "node", "js")
-            if (isOptionalPackageTool && !packageManager.isCommandAvailable(verb)) {
-                val ownerPkg = packageManager.defaultCatalog().firstOrNull { verb == it.name || verb in it.provides }?.name ?: verb
-                return SingleCmdResult(
-                    listOf(
-                        AnsiParser.yellow("The program $verb is not installed. Install it by executing:"),
-                        " ${AnsiParser.cyan("pkg install $ownerPkg")}"
-                    ),
-                    127
-                )
-            }
-            val res = userspaceTools.execute(verb, args, stdinText, rt.cwd, telemetry, resolvePath)
-            return SingleCmdResult(res.lines, res.exitCode)
+        if (useProot) {
+            return runInPRoot(tabId, rt, rawLine, stdinText, streamDirectly)
         }
-
-        // DeskDroid Windows 11 OS Bridge (open, apps, systeminfo, tasklist, ipconfig, web, shutdown, lock, restart)
-        val bridgeLines = onDeskDroidBridge(rawLine)
-        if (bridgeLines != null) {
-            return SingleCmdResult(bridgeLines, 0)
-        }
-
-        // Real /system/bin/sh + Toybox execution fallback
         return runSystemShellProcess(tabId, rt, rawLine, stdinText, streamDirectly)
+    }
+
+    private suspend fun executeShellScriptFile(
+        tabId: String,
+        rt: RuntimeSessionData,
+        scriptPath: String,
+        scriptArgs: List<String>,
+        stdinText: String?,
+        telemetry: SystemTelemetry,
+        useProot: Boolean,
+        streamDirectly: Boolean
+    ): SingleCmdResult {
+        val file = packageManager.resolveTerminalPath(scriptPath, rt.cwd.absolutePath)
+        if (!file.exists() || !file.isFile) {
+            return SingleCmdResult(listOf(AnsiParser.red("bash: $scriptPath: No such file or directory")), 127)
+        }
+        if (useProot) {
+            val argJoined = scriptArgs.joinToString(" ") { "'${it.replace("'", "'\"'\"'")}'" }
+            return runInPRoot(tabId, rt, "bash '${file.absolutePath}' $argJoined".trim(), stdinText, streamDirectly)
+        }
+        val evaluator = BashScriptEvaluator(
+            resolvePath = { p -> packageManager.resolveTerminalPath(p, rt.cwd.absolutePath) },
+            envProvider = { rt.envVars },
+            aliasProvider = { rt.aliases },
+            executePipeline = { line, stdin ->
+                executePipelineCapturing(tabId, rt, line, telemetry, stdin)
+            }
+        )
+        val (code, out) = evaluator.evaluateScript(file.readText(), scriptArgs, stdinText)
+        if (streamDirectly && out.isNotEmpty()) {
+            appendLines(tabId, out)
+            return SingleCmdResult(emptyList(), code)
+        }
+        return SingleCmdResult(out, code)
+    }
+
+    private suspend fun runInPRoot(
+        tabId: String,
+        rt: RuntimeSessionData,
+        commandLine: String,
+        stdinText: String?,
+        streamDirectly: Boolean
+    ): SingleCmdResult = withContext(Dispatchers.IO) {
+        runCatching {
+            val captured = mutableListOf<String>()
+            val (code, _) = nativeRuntime.runPRootCommandSync(
+                command = commandLine,
+                cwd = rt.cwd,
+                envVars = rt.envVars,
+                aliases = rt.aliases,
+                stdinText = stdinText,
+                onStreamLine = { line ->
+                    if (streamDirectly) appendLines(tabId, listOf(line)) else captured.add(line)
+                },
+                onProcessStarted = { proc -> rt.activeProcess = proc }
+            )
+            rt.activeProcess = null
+            SingleCmdResult(if (streamDirectly) emptyList() else captured, code)
+        }.getOrElse { err ->
+            rt.activeProcess = null
+            SingleCmdResult(listOf(AnsiParser.red("proot: ${err.message ?: "execution error"}")), 1)
+        }
     }
 
     private suspend fun runSystemShellProcess(
@@ -746,15 +1135,10 @@ class TerminalShellEngine(
                 writer.close()
                 rt.activeStdin = null
             }
-
             BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                 while (true) {
                     val line = reader.readLine() ?: break
-                    if (streamDirectly) {
-                        appendLines(tabId, listOf(line))
-                    } else {
-                        captured.add(line)
-                    }
+                    if (streamDirectly) appendLines(tabId, listOf(line)) else captured.add(line)
                 }
             }
             val exitCode = proc.waitFor()
@@ -766,6 +1150,17 @@ class TerminalShellEngine(
             rt.activeStdin = null
             SingleCmdResult(listOf(AnsiParser.red("sh: ${err.message ?: "execution error"}")), 1)
         }
+    }
+
+    private fun runCat(args: List<String>, stdinText: String?, resolvePath: (String) -> File): List<String> {
+        if (args.isEmpty()) return stdinText?.split('\n') ?: listOf("Usage: cat <file>")
+        val out = mutableListOf<String>()
+        args.filterNot { it.startsWith("-") }.forEach { path ->
+            val f = resolvePath(path)
+            if (!f.exists() || f.isDirectory) out.add(AnsiParser.red("cat: $path: No such file or is directory"))
+            else out.addAll(f.readLines().take(400))
+        }
+        return out
     }
 
     private fun runLs(args: List<String>, cwd: File, resolvePath: (String) -> File): List<String> {
@@ -828,14 +1223,13 @@ class TerminalShellEngine(
 
     private fun buildWelcomeBanner(profile: TerminalProfile): List<String> = when (profile) {
         TerminalProfile.TERMUX_BASH -> listOf(
-            AnsiParser.bold(AnsiParser.cyan("Welcome to Termux!  [DeskDroid Windows Terminal]")),
+            AnsiParser.bold(AnsiParser.cyan("Welcome to Termux!  [DeskDroid Room-Backed Windows Terminal]")),
             "",
-            "Wiki & Docs:    https://wiki.termux.com",
-            "Working with packages:",
-            "  * Search:     ${AnsiParser.green("pkg search <query>")}",
-            "  * Install:    ${AnsiParser.green("pkg install <package>")}   (e.g. nano, curl, jq, sqlite, neofetch)",
-            "  * Upgrade:    ${AnsiParser.green("pkg update && pkg upgrade")}",
-            "Storage bridge: ${AnsiParser.cyan("~/storage/shared")} -> /sdcard  (${AnsiParser.dim("termux-setup-storage")})",
+            "Packages & PRoot:  Open the Packages drawer for 2,500+ live Termux packages & PRoot.",
+            "  * Sync / Install: ${AnsiParser.green("pkg update")}  |  ${AnsiParser.green("pkg install <pkg>")}",
+            "  * Runtimes:       ${AnsiParser.green("python3")}, ${AnsiParser.green("node")}, ${AnsiParser.green("git")}, ${AnsiParser.green("sqlite3")}, ${AnsiParser.green("jq")}, ${AnsiParser.green("bash *.sh")}",
+            "  * Termux API:     ${AnsiParser.green("termux-battery-status")}, ${AnsiParser.green("termux-clipboard-get/set")}, ${AnsiParser.green("termux-toast")}",
+            "Storage bridge:     ${AnsiParser.cyan("~/storage/shared")} -> /sdcard",
             ""
         )
         TerminalProfile.ANDROID_SH -> listOf(
@@ -857,13 +1251,13 @@ class TerminalShellEngine(
     }
 
     private fun buildHelpLines(): List<String> = listOf(
-        AnsiParser.bold(AnsiParser.cyan("Termux & Windows Terminal Commands:")),
+        AnsiParser.bold(AnsiParser.cyan("Termux & Windows Terminal Commands (Room DB Persisted):")),
         "  ${AnsiParser.green("Packages:")}  pkg update | upgrade | search | show | install | remove | list-all",
         "             apt update | install <pkg> | dpkg -l | dpkg -i <file.deb>",
-        "  ${AnsiParser.green("Files:")}     ls [-la], cd, pwd, cat, mkdir, touch, cp, mv, rm [-r], tree, grep",
-        "  ${AnsiParser.green("Editors:")}   nano <file>, zip / unzip, tar / gzip, jq, sqlite3 <db>",
-        "  ${AnsiParser.green("Network:")}   curl <url>, wget <url>, ipconfig, ping <host>, web <url>",
-        "  ${AnsiParser.green("Termux:")}    termux-info, termux-setup-storage, termux-clipboard-get/set, neofetch",
+        "  ${AnsiParser.green("Runtimes:")}  python3 <file.py|-c>, pip list/install, node <file.js|-e>, git <cmd>",
+        "  ${AnsiParser.green("Bash/Text:")} bash <script.sh>, if/for/while/case, sed, awk, jq, sqlite3, grep",
+        "  ${AnsiParser.green("Termux-API:")}termux-battery-status, termux-clipboard-get/set, termux-toast, termux-location,",
+        "             termux-vibrate, termux-notification, termux-camera-info, termux-wifi-connectioninfo",
         "  ${AnsiParser.green("Win11 OS:")}  systeminfo, tasklist, apps, open <app>, gpedit, lock, shutdown"
     )
 
@@ -884,120 +1278,14 @@ class TerminalShellEngine(
         return map
     }
 
-    private fun expandAliasesAndEnv(raw: String, rt: RuntimeSessionData): String {
-        val firstWord = raw.substringBefore(' ')
-        var expanded = if (firstWord in rt.aliases) {
-            rt.aliases[firstWord] + raw.removePrefix(firstWord)
-        } else {
-            raw
-        }
-        rt.envVars.forEach { (k, v) ->
-            expanded = expanded.replace("\$$k", v).replace("\${$k}", v)
-        }
-        return expanded
-    }
-
-    private fun tokenizeShellArgs(input: String): List<String> {
-        val out = mutableListOf<String>()
-        val cur = StringBuilder()
-        var quote: Char? = null
-        var escaped = false
-        for (c in input) {
-            when {
-                escaped -> { cur.append(c); escaped = false }
-                c == '\\' && quote != '\'' -> escaped = true
-                quote != null -> if (c == quote) quote = null else cur.append(c)
-                c == '\'' || c == '"' -> quote = c
-                c.isWhitespace() -> if (cur.isNotEmpty()) { out.add(cur.toString()); cur.clear() }
-                else -> cur.append(c)
-            }
-        }
-        if (cur.isNotEmpty()) out.add(cur.toString())
-        return out
-    }
-
-    private fun splitChainedCommands(input: String): List<Pair<String, String>> {
-        val result = mutableListOf<Pair<String, String>>()
-        val buf = StringBuilder()
-        var quote: Char? = null
-        var nextOp = ""
-        var i = 0
-        while (i < input.length) {
-            val c = input[i]
-            if (quote != null) {
-                if (c == quote) quote = null
-                buf.append(c)
-                i++
-                continue
-            }
-            if (c == '\'' || c == '"') {
-                quote = c; buf.append(c); i++; continue
-            }
-            if (c == ';') {
-                val seg = buf.toString().trim()
-                if (seg.isNotEmpty()) result.add(nextOp to seg)
-                buf.clear(); nextOp = ";"; i++; continue
-            }
-            if (i + 1 < input.length && ((c == '&' && input[i + 1] == '&') || (c == '|' && input[i + 1] == '|'))) {
-                val op = input.substring(i, i + 2)
-                val seg = buf.toString().trim()
-                if (seg.isNotEmpty()) result.add(nextOp to seg)
-                buf.clear(); nextOp = op; i += 2; continue
-            }
-            buf.append(c); i++
-        }
-        val tail = buf.toString().trim()
-        if (tail.isNotEmpty()) result.add(nextOp to tail)
-        return result
-    }
-
-    private fun splitByPipeOutsideQuotes(input: String): List<String> {
-        val parts = mutableListOf<String>()
-        val buf = StringBuilder()
-        var quote: Char? = null
-        for (c in input) {
-            if (quote != null) {
-                if (c == quote) quote = null
-                buf.append(c)
-            } else if (c == '\'' || c == '"') {
-                quote = c; buf.append(c)
-            } else if (c == '|') {
-                parts.add(buf.toString()); buf.clear()
-            } else {
-                buf.append(c)
-            }
-        }
-        if (buf.isNotEmpty()) parts.add(buf.toString())
-        return parts
-    }
-
-    private fun extractRedirection(input: String): Triple<String, String?, Boolean> {
-        var quote: Char? = null
-        var i = 0
-        while (i < input.length) {
-            val c = input[i]
-            if (quote != null) {
-                if (c == quote) quote = null
-            } else if (c == '\'' || c == '"') {
-                quote = c
-            } else if (c == '>') {
-                val append = i + 1 < input.length && input[i + 1] == '>'
-                val cmd = input.substring(0, i).trim()
-                val target = input.substring(i + if (append) 2 else 1).trim()
-                return Triple(cmd, target.ifBlank { null }, append)
-            }
-            i++
-        }
-        return Triple(input, null, false)
-    }
-
     private fun refreshPackageCounts() {
         val cat = packageManager.loadCatalog()
         _uiState.update {
             it.copy(
+                packageCatalog = cat,
                 installedPackagesCount = cat.count { p -> p.isInstalled },
                 availablePackagesCount = cat.size,
-                repoLastSyncedLabel = packageManager.getLastSyncedLabel()
+                repoLastSyncedLabel = packageManager.getLastSyncedLabelBlocking()
             )
         }
     }
