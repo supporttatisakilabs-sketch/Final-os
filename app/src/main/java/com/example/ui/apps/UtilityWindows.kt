@@ -1,5 +1,6 @@
 package com.example.ui.apps
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,18 +16,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.FindReplace
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.WrapText
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,27 +50,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.NotepadTabItem
 import com.example.ui.components.OsInWindowDialog
 import com.example.ui.components.Win11FluentButton
-import com.example.ui.components.Win11PivotTab
 import com.example.ui.components.Win11TextBox
-import com.example.ui.theme.CoolGray
-import com.example.ui.theme.CyanAccent
-import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.IceWhite
 import com.example.ui.theme.JetBrainsMonoFamily
-import com.example.ui.theme.ObsidianDeep
-import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.ShutdownRed
-import com.example.ui.theme.WinControlAlt
-import com.example.ui.theme.WinControlFill
-import com.example.ui.theme.WinSubtleFill
+import com.example.ui.theme.LocalWin11Palette
 
 @Composable
 fun NotepadWindow(
@@ -73,102 +67,300 @@ fun NotepadWindow(
     currentFilePath: String,
     onTextChange: (String) -> Unit,
     onNewNote: () -> Unit,
-    onSave: (String?) -> Unit
+    onSave: (String?) -> Unit,
+    tabs: List<NotepadTabItem> = listOf(
+        NotepadTabItem(
+            id = "default_tab",
+            title = if (currentFilePath.isBlank()) "Untitled.txt" else currentFilePath.substringAfterLast('/'),
+            filePath = currentFilePath,
+            content = text
+        )
+    ),
+    activeTabId: String = tabs.firstOrNull()?.id.orEmpty(),
+    onSelectTab: (String) -> Unit = {},
+    onAddTab: () -> Unit = onNewNote,
+    onCloseTab: (String) -> Unit = {}
 ) {
+    val pal = LocalWin11Palette.current
     var showSaveAsDialog by remember { mutableStateOf(false) }
+    var showFindBar by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var replaceQuery by remember { mutableStateOf("") }
+    var wordWrap by remember { mutableStateOf(true) }
+    var markdownPreview by remember { mutableStateOf(false) }
+    var fontSizeSp by remember { mutableFloatStateOf(14f) }
+
+    val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
+    val effectiveText = activeTab?.content ?: text
+    val effectivePath = activeTab?.filePath ?: currentFilePath
+
+    val matchCount = remember(effectiveText, findQuery) {
+        if (findQuery.isBlank()) 0
+        else Regex.escape(findQuery).toRegex(RegexOption.IGNORE_CASE).findAll(effectiveText).count()
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianSurface)
+            .background(pal.windowSurface)
+            .testTag("notepad_window")
     ) {
-        // Win11 Notepad Top Tab + Menu Strip
+        // Multi-Tab Strip
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF1C1C1C))
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .background(if (pal.isDark) Color(0xFF181818) else Color(0xFFE5E8ED))
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .testTag("notepad_tab_strip")
         ) {
+            tabs.forEach { tab ->
+                val active = tab.id == activeTab?.id
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
+                        .background(if (active) pal.subtleFill else Color.Transparent)
+                        .border(
+                            width = if (active) 1.dp else 0.dp,
+                            color = if (active) pal.glassBorder else Color.Transparent,
+                            shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 2.dp, bottomEnd = 2.dp)
+                        )
+                        .clickable { onSelectTab(tab.id) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Rounded.Description, contentDescription = null, tint = if (active) pal.accent else pal.textSecondary, modifier = Modifier.size(13.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (tab.isDirty) "${tab.title} *" else tab.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) pal.textPrimary else pal.textSecondary,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close ${tab.title}",
+                        tint = pal.textSecondary,
+                        modifier = Modifier
+                            .size(13.dp)
+                            .clickable { onCloseTab(tab.id) }
+                    )
+                }
+            }
+            IconButton(
+                onClick = onAddTab,
+                modifier = Modifier.size(26.dp).testTag("notepad_add_tab_button")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = "New Tab", tint = pal.accent, modifier = Modifier.size(15.dp))
+            }
+        }
+
+        // Toolbar Strip
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(pal.subtleFill)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 5.dp)
+        ) {
+            Win11FluentButton(
+                text = "Save",
+                isPrimary = true,
+                icon = Icons.Rounded.Save,
+                onClick = {
+                    if (effectivePath.isBlank()) showSaveAsDialog = true else onSave(null)
+                },
+                testTag = "notepad_save_button"
+            )
+            Win11FluentButton(
+                text = "Save As",
+                isPrimary = false,
+                onClick = { showSaveAsDialog = true },
+                testTag = "notepad_save_as_button"
+            )
+            IconButton(
+                onClick = { showFindBar = !showFindBar },
+                modifier = Modifier.size(30.dp).testTag("notepad_find_toggle")
+            ) {
+                Icon(
+                    Icons.Rounded.FindReplace,
+                    contentDescription = "Find & Replace",
+                    tint = if (showFindBar) pal.accent else pal.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            IconButton(
+                onClick = { wordWrap = !wordWrap },
+                modifier = Modifier.size(30.dp).testTag("notepad_wrap_toggle")
+            ) {
+                Icon(
+                    Icons.Rounded.WrapText,
+                    contentDescription = "Word Wrap",
+                    tint = if (wordWrap) pal.accent else pal.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            IconButton(
+                onClick = { markdownPreview = !markdownPreview },
+                modifier = Modifier.size(30.dp).testTag("notepad_preview_toggle")
+            ) {
+                Icon(
+                    Icons.Rounded.Visibility,
+                    contentDescription = "Markdown Preview",
+                    tint = if (markdownPreview) pal.accent else pal.textSecondary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            IconButton(onClick = { fontSizeSp = (fontSizeSp - 1f).coerceAtLeast(10f) }, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.ZoomOut, contentDescription = "Decrease font", tint = pal.textSecondary, modifier = Modifier.size(15.dp))
+            }
+            IconButton(onClick = { fontSizeSp = (fontSizeSp + 1f).coerceAtMost(26f) }, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Rounded.ZoomIn, contentDescription = "Increase font", tint = pal.textSecondary, modifier = Modifier.size(15.dp))
+            }
+        }
+
+        // Collapsible Find & Replace Bar
+        AnimatedVisibility(visible = showFindBar) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(WinSubtleFill)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .fillMaxWidth()
+                    .background(pal.controlFill)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
+                Win11TextBox(
+                    value = findQuery,
+                    onValueChange = { findQuery = it },
+                    placeholder = "Find...",
+                    modifier = Modifier.weight(1f),
+                    testTag = "notepad_find_input"
+                )
+                Win11TextBox(
+                    value = replaceQuery,
+                    onValueChange = { replaceQuery = it },
+                    placeholder = "Replace...",
+                    modifier = Modifier.weight(1f),
+                    testTag = "notepad_replace_input"
+                )
                 Text(
-                    text = if (currentFilePath.isBlank()) "Untitled.txt" else currentFilePath.substringAfterLast('/'),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = IceWhite,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    text = "$matchCount hits",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = pal.textSecondary
                 )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Win11FluentButton(
-                    text = "New",
+                    text = "Replace All",
                     isPrimary = false,
-                    icon = Icons.Rounded.Add,
-                    onClick = onNewNote
-                )
-                Win11FluentButton(
-                    text = "Save",
-                    isPrimary = true,
-                    icon = Icons.Rounded.Save,
+                    enabled = findQuery.isNotEmpty() && matchCount > 0,
                     onClick = {
-                        if (currentFilePath.isBlank()) showSaveAsDialog = true else onSave(null)
+                        val updated = effectiveText.replace(findQuery, replaceQuery, ignoreCase = true)
+                        onTextChange(updated)
                     },
-                    testTag = "notepad_save_button"
+                    testTag = "notepad_replace_all_button"
                 )
             }
         }
 
-        HorizontalDivider(color = GlassBorder)
+        HorizontalDivider(color = pal.glassBorder)
 
-        // Win11 Dark Notepad Text Surface (#272727)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(WinSubtleFill)
-                .padding(14.dp)
-        ) {
-            BasicTextField(
-                value = text,
-                onValueChange = onTextChange,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = JetBrainsMonoFamily,
-                    color = IceWhite,
-                    lineHeight = 20.sp
-                ),
-                cursorBrush = SolidColor(CyanAccent),
-                modifier = Modifier.fillMaxSize().testTag("notepad_editor")
-            )
+        // Editor or Markdown Preview Surface
+        if (markdownPreview) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(pal.windowSurface)
+                    .verticalScroll(rememberScrollState())
+                    .padding(14.dp)
+            ) {
+                effectiveText.lines().forEach { line ->
+                    val trimmed = line.trimStart()
+                    when {
+                        trimmed.startsWith("### ") -> Text(
+                            text = trimmed.removePrefix("### "),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = pal.accent
+                        )
+                        trimmed.startsWith("## ") -> Text(
+                            text = trimmed.removePrefix("## "),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = pal.textPrimary
+                        )
+                        trimmed.startsWith("# ") -> Text(
+                            text = trimmed.removePrefix("# "),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = pal.accent
+                        )
+                        trimmed.startsWith("- ") || trimmed.startsWith("* ") -> Text(
+                            text = "•  ${trimmed.drop(2)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = pal.textPrimary
+                        )
+                        trimmed.startsWith("```") -> Unit
+                        else -> Text(
+                            text = line.replace("`", ""),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = fontSizeSp.sp),
+                            color = pal.textPrimary
+                        )
+                    }
+                }
+            }
+        } else {
+            val vScroll = rememberScrollState()
+            val hScroll = rememberScrollState()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(pal.subtleFill)
+                    .verticalScroll(vScroll)
+                    .then(if (!wordWrap) Modifier.horizontalScroll(hScroll) else Modifier)
+                    .padding(14.dp)
+            ) {
+                BasicTextField(
+                    value = effectiveText,
+                    onValueChange = onTextChange,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = fontSizeSp.sp,
+                        color = pal.textPrimary,
+                        lineHeight = (fontSizeSp + 6f).sp
+                    ),
+                    cursorBrush = SolidColor(pal.accent),
+                    modifier = Modifier.fillMaxSize().testTag("notepad_editor")
+                )
+            }
         }
 
-        HorizontalDivider(color = GlassBorder)
+        HorizontalDivider(color = pal.glassBorder)
 
         // Win11 Notepad Status Footer
         Row(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF1C1C1C))
+                .background(if (pal.isDark) Color(0xFF1C1C1C) else Color(0xFFE5E8ED))
                 .padding(horizontal = 12.dp, vertical = 5.dp)
         ) {
             Text(
-                text = "Ln ${text.lines().size}, Col ${text.substringAfterLast('\n').length + 1}   |   ${text.length} chars",
+                text = "Ln ${effectiveText.lines().size}, Col ${effectiveText.substringAfterLast('\n').length + 1}   |   ${effectiveText.length} chars",
                 style = MaterialTheme.typography.labelSmall,
-                color = CoolGray
+                color = pal.textSecondary
             )
             Text(
-                text = "Windows (CRLF)   •   UTF-8",
+                text = "${if (wordWrap) "Wrap" else "No Wrap"}   •   ${fontSizeSp.toInt()}pt   •   UTF-8",
                 style = MaterialTheme.typography.labelSmall,
-                color = CoolGray
+                color = pal.textSecondary
             )
         }
     }
@@ -213,6 +405,7 @@ fun NotepadWindow(
 
 @Composable
 fun CalculatorWindow() {
+    val pal = LocalWin11Palette.current
     var display by remember { mutableStateOf("0") }
     var pendingOp by remember { mutableStateOf<String?>(null) }
     var storedValue by remember { mutableDoubleStateOf(0.0) }
@@ -289,20 +482,18 @@ fun CalculatorWindow() {
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianSurface)
+            .background(pal.windowSurface)
             .padding(10.dp)
     ) {
-        // Win11 Standard Header
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
         ) {
-            Icon(Icons.Rounded.Menu, contentDescription = null, tint = IceWhite, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.Menu, contentDescription = null, tint = pal.textPrimary, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text("Standard", style = MaterialTheme.typography.titleMedium, color = IceWhite)
+            Text("Standard", style = MaterialTheme.typography.titleMedium, color = pal.textPrimary)
         }
 
-        // Win11 Display Panel
         Box(
             contentAlignment = Alignment.BottomEnd,
             modifier = Modifier
@@ -315,7 +506,7 @@ fun CalculatorWindow() {
                     Text(
                         text = "${formatResult(storedValue)} $pendingOp",
                         style = MaterialTheme.typography.bodySmall,
-                        color = CoolGray
+                        color = pal.textSecondary
                     )
                 }
                 Text(
@@ -324,13 +515,12 @@ fun CalculatorWindow() {
                         fontSize = if (display.length > 12) 22.sp else 32.sp,
                         fontWeight = FontWeight.SemiBold
                     ),
-                    color = IceWhite,
+                    color = pal.textPrimary,
                     maxLines = 1
                 )
             }
         }
 
-        // Win11 Standard 4x5 Fluent Keypad (#323232 ops, #3B3B3B digits, #4CC2FF =)
         Column(
             verticalArrangement = Arrangement.spacedBy(3.dp),
             modifier = Modifier.fillMaxWidth().weight(1f)
@@ -344,11 +534,11 @@ fun CalculatorWindow() {
                         val isEquals = label == "="
                         val isFuncOrOp = label in setOf("CE", "C", "⌫", "÷", "×", "-", "+")
                         val bg = when {
-                            isEquals -> CyanAccent
-                            isFuncOrOp -> Color(0xFF323232)
-                            else -> WinControlAlt
+                            isEquals -> pal.accent
+                            isFuncOrOp -> pal.subtleFill
+                            else -> pal.controlFill
                         }
-                        val fg = if (isEquals) Color.Black else IceWhite
+                        val fg = if (isEquals) Color.Black else pal.textPrimary
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -356,7 +546,7 @@ fun CalculatorWindow() {
                                 .fillMaxSize()
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(bg)
-                                .border(0.5.dp, GlassBorder, RoundedCornerShape(4.dp))
+                                .border(0.5.dp, pal.glassBorder, RoundedCornerShape(4.dp))
                                 .clickable { onKey(label) }
                         ) {
                             Text(

@@ -83,7 +83,7 @@ data class TerminalUiState(
     val installedPackagesCount: Int = 0,
     val availablePackagesCount: Int = 0,
     val repoLastSyncedLabel: String = "Not synced",
-    val fontSizeSp: Float = 12.5f,
+    val fontSizeSp: Float = 10.5f,
     val showExtraKeysBar: Boolean = true,
     val ctrlArmed: Boolean = false,
     val ctrlLocked: Boolean = false,

@@ -19,7 +19,9 @@ import com.example.model.BrowserTab
 import com.example.model.CalendarEventItem
 import com.example.model.ClipboardEntry
 import com.example.model.ClockAlarmItem
+import com.example.model.CodeEditorTabItem
 import com.example.model.DesktopAppType
+import com.example.model.DesktopGridSlot
 import com.example.model.DesktopIconSize
 import com.example.model.DesktopPinnedItem
 import com.example.model.DesktopPreferencesState
@@ -29,11 +31,13 @@ import com.example.model.DesktopWindow
 import com.example.model.ExplorerTabState
 import com.example.model.FileItemNode
 import com.example.model.FileMimeCategory
+import com.example.model.FocusTaskItem
 import com.example.model.GalleryMediaItem
 import com.example.model.GlobalSearchHit
 import com.example.model.GlobalSearchKind
 import com.example.model.GroupPolicyState
 import com.example.model.InstalledAppInfo
+import com.example.model.NotepadTabItem
 import com.example.model.NotificationSeverity
 import com.example.model.OrientationPreference
 import com.example.model.OsNotificationItem
@@ -41,6 +45,8 @@ import com.example.model.PermissionStatusItem
 import com.example.model.RecentActivityItem
 import com.example.model.RecycleBinEntry
 import com.example.model.RunCommandResolution
+import com.example.model.StickyNoteColor
+import com.example.model.StickyNoteItem
 import com.example.model.SystemTelemetry
 import com.example.model.TelemetrySample
 import com.example.model.TerminalLine
@@ -247,11 +253,20 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     private val _clipboardFilePath = MutableStateFlow<String?>(null)
     val clipboardFilePath: StateFlow<String?> = _clipboardFilePath.asStateFlow()
 
+    private val _clipboardFilePaths = MutableStateFlow<List<String>>(emptyList())
+    val clipboardFilePaths: StateFlow<List<String>> = _clipboardFilePaths.asStateFlow()
+
     private val _clipboardIsCut = MutableStateFlow(false)
     val clipboardIsCut: StateFlow<Boolean> = _clipboardIsCut.asStateFlow()
 
     private val _fileStatusMessage = MutableStateFlow<String?>(null)
     val fileStatusMessage: StateFlow<String?> = _fileStatusMessage.asStateFlow()
+
+    private val _isAltTabOpen = MutableStateFlow(false)
+    val isAltTabOpen: StateFlow<Boolean> = _isAltTabOpen.asStateFlow()
+
+    private val _altTabSelectedIndex = MutableStateFlow(0)
+    val altTabSelectedIndex: StateFlow<Int> = _altTabSelectedIndex.asStateFlow()
 
     private val _telemetry = MutableStateFlow(SystemTelemetry())
     val telemetry: StateFlow<SystemTelemetry> = _telemetry.asStateFlow()
@@ -290,6 +305,39 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _notepadFilePath = MutableStateFlow("")
     val notepadFilePath: StateFlow<String> = _notepadFilePath.asStateFlow()
+
+    private val initialNotepadTab = NotepadTabItem(
+        id = UUID.randomUUID().toString(),
+        title = "Welcome Note",
+        filePath = "",
+        content = DesktopPreferencesState().notepadText,
+        isDirty = false
+    )
+    private val _notepadTabs = MutableStateFlow(listOf(initialNotepadTab))
+    val notepadTabs: StateFlow<List<NotepadTabItem>> = _notepadTabs.asStateFlow()
+
+    private val _activeNotepadTabId = MutableStateFlow(initialNotepadTab.id)
+    val activeNotepadTabId: StateFlow<String> = _activeNotepadTabId.asStateFlow()
+
+    private val _codeWorkspaceRoot = MutableStateFlow(systemRepo.getWorkspaceFallbackRoot().absolutePath)
+    val codeWorkspaceRoot: StateFlow<String> = _codeWorkspaceRoot.asStateFlow()
+
+    private val _codeWorkspaceFiles = MutableStateFlow<List<FileItemNode>>(emptyList())
+    val codeWorkspaceFiles: StateFlow<List<FileItemNode>> = _codeWorkspaceFiles.asStateFlow()
+
+    private val initialCodeTab = CodeEditorTabItem(
+        id = UUID.randomUUID().toString(),
+        title = "hello.py",
+        filePath = "",
+        content = "# DeskCode Editor — Windows 11 Pro Workspace\ndef greet(name: str) -> str:\n    return f\"Welcome to DeskDroid OS, {name}!\"\n\nprint(greet(\"Developer\"))\n",
+        language = "python",
+        isDirty = false
+    )
+    private val _codeEditorTabs = MutableStateFlow(listOf(initialCodeTab))
+    val codeEditorTabs: StateFlow<List<CodeEditorTabItem>> = _codeEditorTabs.asStateFlow()
+
+    private val _activeCodeTabId = MutableStateFlow(initialCodeTab.id)
+    val activeCodeTabId: StateFlow<String> = _activeCodeTabId.asStateFlow()
 
     private val _terminalLines = MutableStateFlow(
         listOf(
@@ -334,6 +382,16 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     val globalFileSearchHits: StateFlow<List<FileItemNode>> = _globalFileSearchHits.asStateFlow()
     private var globalSearchJob: Job? = null
 
+    @Volatile
+    private var hasUserEditedNotepad = false
+    @Volatile
+    private var hasUserEditedCode = false
+    @Volatile
+    private var hasUserEditedTerminal = false
+    private var notepadSaveJob: Job? = null
+    private var codeSaveJob: Job? = null
+    private var terminalSaveJob: Job? = null
+
     private var maxZIndex = 10
     private var lastViewportWidthDp = 760f
     private var lastViewportHeightDp = 380f
@@ -372,26 +430,38 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         mouseController.onTopEdgeShadePull = {
             pullDownPhoneNotificationShade()
         }
+        terminalEngine.onTabsOrOutputChanged = { tabs, activeId ->
+            hasUserEditedTerminal = true
+            scheduleSaveTerminalTabs(tabs, activeId)
+        }
+        terminalEngine.onCommandRecorded = { command ->
+            viewModelScope.launch {
+                prefsRepo.recordTerminalHistory(command)
+            }
+        }
+        terminalEngine.onFontSizeChanged = { sizeSp ->
+            viewModelScope.launch {
+                prefsRepo.setTerminalFontSizeSp(sizeSp)
+            }
+        }
+
         refreshSystemState()
         refreshInstalledApps()
         refreshGalleryMedia()
         loadDirectory(_currentDirectory.value)
+        refreshCodeWorkspaceTree(_codeWorkspaceRoot.value)
         refreshDesktopFiles()
         refreshRecycleBin()
         refreshVaultEntries()
         refreshScreenshots()
+        restorePersistedWorkspaceSessions()
         startBootSequence()
 
         viewModelScope.launch {
             preferences.collect { pref ->
                 mouseController.wheelScrollLines = pref.wheelScrollLines
                 mouseController.topEdgeShadeEnabled = pref.topEdgeSystemShadeEnabled
-                if (_notepadContent.value == DesktopPreferencesState().notepadText &&
-                    pref.notepadText != DesktopPreferencesState().notepadText
-                ) {
-                    _notepadContent.value = pref.notepadText
-                    _notepadFilePath.value = pref.notepadPath
-                }
+                mouseController.showPointerTrailsEnabled = pref.showPointerTrails
             }
         }
 
@@ -411,25 +481,118 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun restorePersistedWorkspaceSessions() {
+        viewModelScope.launch {
+            val initPrefs = prefsRepo.getInitialPreferences()
+            terminalEngine.setFontSizeSp(initPrefs.terminalFontSizeSp)
+
+            val (savedNotes, activeNoteId) = prefsRepo.loadNotepadTabs()
+            if (savedNotes.isNotEmpty() && !hasUserEditedNotepad) {
+                _notepadTabs.value = savedNotes
+                val activeTab = savedNotes.firstOrNull { it.id == activeNoteId } ?: savedNotes.first()
+                _activeNotepadTabId.value = activeTab.id
+                _notepadContent.value = activeTab.content
+                _notepadFilePath.value = activeTab.filePath
+            } else if (!hasUserEditedNotepad && initPrefs.notepadText != DesktopPreferencesState().notepadText) {
+                _notepadContent.value = initPrefs.notepadText
+                _notepadFilePath.value = initPrefs.notepadPath
+                _notepadTabs.update { list ->
+                    if (list.size == 1 && !list.first().isDirty) {
+                        listOf(
+                            list.first().copy(
+                                title = if (initPrefs.notepadPath.isNotBlank()) File(initPrefs.notepadPath).name else "Welcome Note",
+                                filePath = initPrefs.notepadPath,
+                                content = initPrefs.notepadText,
+                                isDirty = false
+                            )
+                        )
+                    } else list
+                }
+            }
+
+            val (savedCodeTabs, activeCodeId) = prefsRepo.loadCodeEditorTabs()
+            if (savedCodeTabs.isNotEmpty() && !hasUserEditedCode) {
+                _codeEditorTabs.value = savedCodeTabs
+                _activeCodeTabId.value = savedCodeTabs.firstOrNull { it.id == activeCodeId }?.id
+                    ?: savedCodeTabs.first().id
+            }
+
+            val (savedTermTabs, activeTermId) = prefsRepo.loadTerminalTabs()
+            val savedHistory = prefsRepo.loadTerminalHistory()
+            if (savedTermTabs.isNotEmpty() && !hasUserEditedTerminal) {
+                val restoredTabs = savedTermTabs.map { ent ->
+                    val profile = runCatching { TerminalProfile.valueOf(ent.profileName) }
+                        .getOrDefault(TerminalProfile.TERMUX_BASH)
+                    com.example.model.TerminalTabSession(
+                        id = ent.id,
+                        title = ent.title,
+                        profile = profile,
+                        cwd = ent.cwd,
+                        displayCwd = ent.displayCwd,
+                        promptLabel = ent.promptLabel,
+                        lines = DesktopPreferencesRepository.deserializeAnsiLines(ent.serializedLines),
+                        commandHistory = savedHistory
+                    )
+                }
+                terminalEngine.restoreSavedSession(
+                    savedTabs = restoredTabs,
+                    savedActiveTabId = activeTermId,
+                    fontSizeSp = initPrefs.terminalFontSizeSp
+                )
+            }
+        }
+    }
+
+    private fun scheduleSaveTerminalTabs(
+        tabs: List<com.example.model.TerminalTabSession>,
+        activeId: String
+    ) {
+        val snapshotTabs = tabs.toList()
+        val isStreaming = snapshotTabs.any { it.isRunningProcess }
+        terminalSaveJob?.cancel()
+        terminalSaveJob = viewModelScope.launch {
+            if (isStreaming) delay(300L)
+            prefsRepo.saveTerminalTabs(snapshotTabs, activeId)
+        }
+    }
+
+    private fun scheduleSaveNotepadTabs(debounce: Boolean) {
+        val tabs = _notepadTabs.value
+        val activeId = _activeNotepadTabId.value
+        notepadSaveJob?.cancel()
+        notepadSaveJob = viewModelScope.launch {
+            if (debounce) delay(350L)
+            prefsRepo.saveNotepadTabs(tabs, activeId)
+        }
+    }
+
+    private fun scheduleSaveCodeTabs(debounce: Boolean) {
+        val tabs = _codeEditorTabs.value
+        val activeId = _activeCodeTabId.value
+        codeSaveJob?.cancel()
+        codeSaveJob = viewModelScope.launch {
+            if (debounce) delay(350L)
+            prefsRepo.saveCodeEditorTabs(tabs, activeId)
+        }
+    }
+
     private fun startBootSequence() {
         viewModelScope.launch {
             _sessionPhase.value = DesktopSessionPhase.BOOTING
-            soundEngine.play(Win11SoundKind.BOOT, preferences.value.enableWin11Sounds)
+            val initPrefs = prefsRepo.getInitialPreferences()
+            soundEngine.play(Win11SoundKind.BOOT, initPrefs.enableWin11Sounds)
             delay(1200L)
             val perms = SystemLockController.buildPermissionList(getApplication())
             _permissions.value = perms
             val t = systemRepo.collectTelemetry(0)
             _telemetry.value = t
 
-            val missingAnyRuntimeOrStorage = perms.any {
-                !it.isGranted && it.actionType != com.example.model.PermissionActionType.DEVICE_OWNER_GUIDE &&
-                    it.actionType != com.example.model.PermissionActionType.DEFAULT_LAUNCHER &&
-                    it.actionType != com.example.model.PermissionActionType.SCREEN_PINNING_LOCK
-            }
-            val missingMandatoryLock = preferences.value.requireMandatoryLockGate &&
+            val hasStorage = SystemLockController.hasAllFilesAccess(getApplication())
+            val needsStorageOobe = !hasStorage && !initPrefs.hasCompletedStorageOobe
+            val missingMandatoryLock = initPrefs.requireMandatoryLockGate &&
                 (!t.isDefaultLauncher || !t.isInLockTaskMode)
 
-            _sessionPhase.value = if (missingAnyRuntimeOrStorage || missingMandatoryLock) {
+            _sessionPhase.value = if (needsStorageOobe || missingMandatoryLock) {
                 DesktopSessionPhase.OOBE_SETUP
             } else {
                 DesktopSessionPhase.SIGN_IN
@@ -441,8 +604,22 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         _hasAutoPromptedStartupPerms.value = true
     }
 
+    fun skipStorageOobe() {
+        viewModelScope.launch {
+            prefsRepo.setHasCompletedStorageOobe(true)
+            _sessionPhase.value = DesktopSessionPhase.SIGN_IN
+        }
+    }
+
+    fun completeStorageOobe() {
+        viewModelScope.launch {
+            prefsRepo.setHasCompletedStorageOobe(true)
+            _sessionPhase.value = DesktopSessionPhase.SIGN_IN
+        }
+    }
+
     fun proceedFromOobe() {
-        _sessionPhase.value = DesktopSessionPhase.SIGN_IN
+        completeStorageOobe()
     }
 
     fun signInToDesktop() {
@@ -553,6 +730,7 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         if (appType == DesktopAppType.BITLOCKER_VAULT) refreshVaultEntries()
         else if (appType == DesktopAppType.SNIPPING_TOOL) refreshScreenshots()
         else if (appType == DesktopAppType.TERMINAL) terminalEngine.initializeBootstrapIfNeeded()
+        else if (appType == DesktopAppType.CODE_EDITOR) refreshCodeWorkspaceTree(_codeWorkspaceRoot.value)
 
         val existing = _windows.value.firstOrNull {
             it.appType == appType && (payload == null || it.payload == payload)
@@ -679,12 +857,45 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun resizeWindow(windowId: String, deltaWDp: Float, deltaHDp: Float) {
+        resizeWindowWithOffset(windowId, 0f, 0f, deltaWDp, deltaHDp)
+    }
+
+    fun resizeWindowWithOffset(
+        windowId: String,
+        deltaXDp: Float,
+        deltaYDp: Float,
+        deltaWDp: Float,
+        deltaHDp: Float
+    ) {
         _windows.update { list ->
             list.map { win ->
                 if (win.id == windowId && win.snapMode == WindowSnapMode.FLOATING) {
+                    val minW = 260f
+                    val minH = 220f
+                    val maxW = lastViewportWidthDp.coerceAtLeast(minW)
+                    val maxH = lastViewportHeightDp.coerceAtLeast(minH)
+
+                    val rawNewW = (win.widthDp + deltaWDp).coerceIn(minW, maxW)
+                    val actualDw = rawNewW - win.widthDp
+                    val nextX = if (deltaXDp != 0f) {
+                        (win.xDp - actualDw).coerceIn(0f, (maxW - minW).coerceAtLeast(0f))
+                    } else {
+                        win.xDp
+                    }
+
+                    val rawNewH = (win.heightDp + deltaHDp).coerceIn(minH, maxH)
+                    val actualDh = rawNewH - win.heightDp
+                    val nextY = if (deltaYDp != 0f) {
+                        (win.yDp - actualDh).coerceIn(0f, (maxH - minH).coerceAtLeast(0f))
+                    } else {
+                        win.yDp
+                    }
+
                     win.copy(
-                        widthDp = (win.widthDp + deltaWDp).coerceIn(260f, lastViewportWidthDp),
-                        heightDp = (win.heightDp + deltaHDp).coerceIn(220f, lastViewportHeightDp)
+                        xDp = nextX,
+                        yDp = nextY,
+                        widthDp = rawNewW,
+                        heightDp = rawNewH
                     )
                 } else win
             }
@@ -739,6 +950,43 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         _isTaskViewOpen.value = false
         _isWidgetsOpen.value = false
         _isHiddenTrayOpen.value = false
+        _isAltTabOpen.value = false
+    }
+
+    fun openOrCycleAltTab(reverse: Boolean = false) {
+        val visible = _windows.value.filter { it.desktopIndex == 0 || it.desktopIndex == _activeDesktopIndex.value }
+            .sortedByDescending { it.zIndex }
+        if (visible.isEmpty()) {
+            _isAltTabOpen.value = false
+            return
+        }
+        if (!_isAltTabOpen.value) {
+            closeOverlays()
+            _altTabSelectedIndex.value = if (visible.size > 1) 1 else 0
+            _isAltTabOpen.value = true
+        } else {
+            val step = if (reverse) -1 else 1
+            _altTabSelectedIndex.value = (_altTabSelectedIndex.value + step + visible.size) % visible.size
+        }
+    }
+
+    fun selectAltTabWindow(windowId: String) {
+        _isAltTabOpen.value = false
+        focusWindow(windowId)
+    }
+
+    fun commitAltTabSelection() {
+        val visible = _windows.value.filter { it.desktopIndex == 0 || it.desktopIndex == _activeDesktopIndex.value }
+            .sortedByDescending { it.zIndex }
+        val target = visible.getOrNull(_altTabSelectedIndex.value)
+        _isAltTabOpen.value = false
+        if (target != null) {
+            focusWindow(target.id)
+        }
+    }
+
+    fun dismissAltTab() {
+        _isAltTabOpen.value = false
     }
 
     // Virtual Desktops (Win + Tab)
@@ -1431,14 +1679,11 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
         when (item.category) {
             FileMimeCategory.TEXT -> {
-                viewModelScope.launch {
-                    systemRepo.readTextFile(item.path).onSuccess { text ->
-                        _notepadContent.value = text
-                        _notepadFilePath.value = item.path
-                        openAppWindow(DesktopAppType.NOTEPAD, payload = item.path, customTitle = item.name)
-                    }.onFailure {
-                        _fileStatusMessage.value = "Could not open text file: ${it.message}"
-                    }
+                val codeExts = setOf("kt", "java", "py", "js", "ts", "html", "css", "json", "xml", "sh", "c", "cpp", "rs", "go")
+                if (item.extension in codeExts) {
+                    openFileInCodeEditor(item.path)
+                } else {
+                    openFileInNotepad(item.path)
                 }
             }
             FileMimeCategory.IMAGE, FileMimeCategory.VIDEO, FileMimeCategory.AUDIO -> {
@@ -1565,29 +1810,50 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun copyFileToClipboard(item: FileItemNode) {
-        _clipboardFilePath.value = item.path
-        _clipboardIsCut.value = false
-        _fileStatusMessage.value = "Copied '${item.name}'"
+        copyPathsToClipboard(listOf(item.path))
     }
 
     fun cutFileToClipboard(item: FileItemNode) {
-        _clipboardFilePath.value = item.path
+        cutPathsToClipboard(listOf(item.path))
+    }
+
+    fun copyPathsToClipboard(paths: List<String>) {
+        val clean = paths.distinct()
+        if (clean.isEmpty()) return
+        _clipboardFilePaths.value = clean
+        _clipboardFilePath.value = clean.firstOrNull()
+        _clipboardIsCut.value = false
+        _fileStatusMessage.value = if (clean.size == 1) "Copied '${File(clean.first()).name}'" else "Copied ${clean.size} items"
+    }
+
+    fun cutPathsToClipboard(paths: List<String>) {
+        val clean = paths.distinct()
+        if (clean.isEmpty()) return
+        _clipboardFilePaths.value = clean
+        _clipboardFilePath.value = clean.firstOrNull()
         _clipboardIsCut.value = true
-        _fileStatusMessage.value = "Cut '${item.name}'"
+        _fileStatusMessage.value = if (clean.size == 1) "Cut '${File(clean.first()).name}'" else "Cut ${clean.size} items"
     }
 
     fun pasteClipboardHere() {
-        val src = _clipboardFilePath.value ?: return
+        val sources = _clipboardFilePaths.value.ifEmpty { listOfNotNull(_clipboardFilePath.value) }
+        if (sources.isEmpty()) return
         val isCut = _clipboardIsCut.value
         viewModelScope.launch {
-            val ok = if (isCut) {
-                systemRepo.moveFile(src, _currentDirectory.value)
+            val okCount = if (isCut) {
+                systemRepo.moveFilesBatch(sources, _currentDirectory.value)
             } else {
-                systemRepo.copyFile(src, _currentDirectory.value)
+                systemRepo.copyFilesBatch(sources, _currentDirectory.value)
             }
-            if (ok && isCut) _clipboardFilePath.value = null
-            _fileStatusMessage.value = if (ok) "Pasted successfully" else "Paste failed"
-            if (ok) loadDirectory(_currentDirectory.value)
+            if (okCount > 0 && isCut) {
+                _clipboardFilePaths.value = emptyList()
+                _clipboardFilePath.value = null
+            }
+            _fileStatusMessage.value = if (okCount > 0) "Pasted $okCount item(s)" else "Paste failed"
+            if (okCount > 0) {
+                refreshDesktopFiles()
+                loadDirectory(_currentDirectory.value)
+            }
         }
     }
 
@@ -1688,14 +1954,22 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun pasteClipboardToDesktop() {
-        val src = _clipboardFilePath.value ?: return
+        val sources = _clipboardFilePaths.value.ifEmpty { listOfNotNull(_clipboardFilePath.value) }
+        if (sources.isEmpty()) return
         val isCut = _clipboardIsCut.value
         viewModelScope.launch {
             val desktopPath = systemRepo.getDesktopDir().absolutePath
-            val ok = if (isCut) systemRepo.moveFile(src, desktopPath) else systemRepo.copyFile(src, desktopPath)
-            if (ok && isCut) _clipboardFilePath.value = null
-            _fileStatusMessage.value = if (ok) "Pasted '${File(src).name}' to Desktop" else "Paste failed"
-            if (ok) {
+            val okCount = if (isCut) {
+                systemRepo.moveFilesBatch(sources, desktopPath)
+            } else {
+                systemRepo.copyFilesBatch(sources, desktopPath)
+            }
+            if (okCount > 0 && isCut) {
+                _clipboardFilePaths.value = emptyList()
+                _clipboardFilePath.value = null
+            }
+            _fileStatusMessage.value = if (okCount > 0) "Pasted $okCount item(s) to Desktop" else "Paste failed"
+            if (okCount > 0) {
                 refreshDesktopFiles()
                 loadDirectory(_currentDirectory.value)
             }
@@ -1703,15 +1977,141 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun pasteClipboardToFolder(destFolderPath: String) {
-        val src = _clipboardFilePath.value ?: return
+        val sources = _clipboardFilePaths.value.ifEmpty { listOfNotNull(_clipboardFilePath.value) }
+        if (sources.isEmpty()) return
         val isCut = _clipboardIsCut.value
         viewModelScope.launch {
-            val ok = if (isCut) systemRepo.moveFile(src, destFolderPath) else systemRepo.copyFile(src, destFolderPath)
-            if (ok && isCut) _clipboardFilePath.value = null
-            _fileStatusMessage.value = if (ok) "Pasted into '${File(destFolderPath).name}'" else "Paste failed"
-            if (ok) {
+            val okCount = if (isCut) {
+                systemRepo.moveFilesBatch(sources, destFolderPath)
+            } else {
+                systemRepo.copyFilesBatch(sources, destFolderPath)
+            }
+            if (okCount > 0 && isCut) {
+                _clipboardFilePaths.value = emptyList()
+                _clipboardFilePath.value = null
+            }
+            _fileStatusMessage.value = if (okCount > 0) "Pasted $okCount item(s) into '${File(destFolderPath).name}'" else "Paste failed"
+            if (okCount > 0) {
                 refreshDesktopFiles()
                 loadDirectory(_currentDirectory.value)
+            }
+        }
+    }
+
+    fun copyPathsToDesktop(paths: List<String>) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val desktopPath = systemRepo.getDesktopDir().absolutePath
+            val okCount = systemRepo.copyFilesBatch(paths, desktopPath)
+            _fileStatusMessage.value = if (okCount > 0) "Copied $okCount item(s) to Desktop" else "Copy to Desktop failed"
+            if (okCount > 0) {
+                refreshDesktopFiles()
+                if (_currentDirectory.value == desktopPath) loadDirectory(desktopPath)
+            }
+        }
+    }
+
+    fun movePathsToDesktop(paths: List<String>) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val desktopPath = systemRepo.getDesktopDir().absolutePath
+            val okCount = systemRepo.moveFilesBatch(paths, desktopPath)
+            _fileStatusMessage.value = if (okCount > 0) "Moved $okCount item(s) to Desktop" else "Move to Desktop failed"
+            if (okCount > 0) {
+                val movedNames = paths.associateWith { File(desktopPath, File(it).name).absolutePath }
+                val updatedPins = preferences.value.pinnedDesktopFiles.map { pin ->
+                    movedNames[pin.path]?.let { pin.copy(path = it) } ?: pin
+                }
+                prefsRepo.savePinnedDesktopFiles(updatedPins)
+                refreshDesktopFiles()
+                loadDirectory(_currentDirectory.value)
+            }
+        }
+    }
+
+    fun copyPathsToFolder(paths: List<String>, destFolderPath: String) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val okCount = systemRepo.copyFilesBatch(paths, destFolderPath)
+            _fileStatusMessage.value = if (okCount > 0) "Copied $okCount item(s) into '${File(destFolderPath).name}'" else "Copy failed"
+            if (okCount > 0) {
+                refreshDesktopFiles()
+                loadDirectory(_currentDirectory.value)
+            }
+        }
+    }
+
+    fun movePathsToFolder(paths: List<String>, destFolderPath: String) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val okCount = systemRepo.moveFilesBatch(paths, destFolderPath)
+            _fileStatusMessage.value = if (okCount > 0) "Moved $okCount item(s) into '${File(destFolderPath).name}'" else "Move failed"
+            if (okCount > 0) {
+                refreshDesktopFiles()
+                loadDirectory(_currentDirectory.value)
+            }
+        }
+    }
+
+    fun pinPathsToDesktop(items: List<FileItemNode>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            val current = preferences.value.pinnedDesktopFiles
+            val existingPaths = current.map { it.path }.toSet()
+            val newPins = items.filter { it.path !in existingPaths }.map { item ->
+                DesktopPinnedItem(
+                    id = "pinfile_${UUID.randomUUID().toString().take(8)}",
+                    label = item.name,
+                    path = item.path,
+                    isDirectory = item.isDirectory,
+                    category = item.category
+                )
+            }
+            if (newPins.isNotEmpty()) {
+                prefsRepo.savePinnedDesktopFiles(current + newPins)
+                _fileStatusMessage.value = "Created ${newPins.size} shortcut(s) on Desktop"
+            } else {
+                _fileStatusMessage.value = "Selected item(s) already pinned to Desktop"
+            }
+        }
+    }
+
+    fun deletePathsToRecycleBin(paths: List<String>) {
+        if (paths.isEmpty()) return
+        if (!preferences.value.groupPolicy.allowFileDelete) {
+            pushNotification("Local Group Policy", "Delete Blocked", "File deletion is disabled in gpedit.msc.", NotificationSeverity.SECURITY, DesktopAppType.GROUP_POLICY)
+            return
+        }
+        viewModelScope.launch {
+            val okCount = systemRepo.moveBatchToRecycleBin(paths)
+            _fileStatusMessage.value = if (okCount > 0) "Moved $okCount item(s) to Recycle Bin" else "Delete failed"
+            if (okCount > 0) {
+                soundEngine.play(Win11SoundKind.RECYCLE, preferences.value.enableWin11Sounds)
+                val deletedSet = paths.toSet()
+                val updatedPins = preferences.value.pinnedDesktopFiles.filterNot { it.path in deletedSet }
+                prefsRepo.savePinnedDesktopFiles(updatedPins)
+                refreshDesktopFiles()
+                loadDirectory(_currentDirectory.value)
+                refreshRecycleBin()
+            }
+        }
+    }
+
+    fun compressPathsToZip(paths: List<String>, targetDirPath: String? = null) {
+        if (paths.isEmpty()) return
+        if (!preferences.value.groupPolicy.allowZipArchive) {
+            pushNotification("Local Group Policy", "ZIP Compression Blocked", "Archive compression is disabled in gpedit.msc.", NotificationSeverity.SECURITY, DesktopAppType.GROUP_POLICY)
+            return
+        }
+        viewModelScope.launch {
+            systemRepo.compressMultipleToZip(paths, targetDirPath).onSuccess { zipFile ->
+                _fileStatusMessage.value = "Created archive: ${zipFile.name}"
+                pushNotification("File Explorer", "Compressed to ZIP", "Saved ${zipFile.name} (${formatBytes(zipFile.length())})", NotificationSeverity.SUCCESS, DesktopAppType.FILE_EXPLORER)
+                refreshDesktopFiles()
+                loadDirectory(_currentDirectory.value)
+            }.onFailure { err ->
+                _fileStatusMessage.value = "ZIP failed: ${err.message}"
+                soundEngine.play(Win11SoundKind.ERROR, preferences.value.enableWin11Sounds)
             }
         }
     }
@@ -1785,15 +2185,11 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun copyPathToClipboard(path: String) {
-        _clipboardFilePath.value = path
-        _clipboardIsCut.value = false
-        _fileStatusMessage.value = "Copied '${File(path).name}'"
+        copyPathsToClipboard(listOf(path))
     }
 
     fun cutPathToClipboard(path: String) {
-        _clipboardFilePath.value = path
-        _clipboardIsCut.value = true
-        _fileStatusMessage.value = "Cut '${File(path).name}'"
+        cutPathsToClipboard(listOf(path))
     }
 
     fun renamePath(path: String, newName: String) {
@@ -1857,6 +2253,56 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setAutoArrangeDesktopIcons(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAutoArrangeDesktopIcons(enabled)
+        if (enabled) {
+            prefsRepo.saveDesktopIconGridPositions(emptyMap())
+        }
+    }
+
+    fun setAlignDesktopIconsToGrid(enabled: Boolean) = viewModelScope.launch {
+        prefsRepo.setAlignDesktopIconsToGrid(enabled)
+    }
+
+    fun placeDesktopIconAtSlot(
+        shortcutId: String,
+        targetCol: Int,
+        targetRow: Int,
+        currentResolvedSlots: Map<String, DesktopGridSlot>
+    ) {
+        val next = currentResolvedSlots.toMutableMap()
+        val oldSlot = next[shortcutId]
+        val destSlot = DesktopGridSlot(targetCol.coerceAtLeast(0), targetRow.coerceAtLeast(0))
+        val occupant = next.entries.firstOrNull { it.key != shortcutId && it.value == destSlot }?.key
+        next[shortcutId] = destSlot
+        if (occupant != null && oldSlot != null) {
+            next[occupant] = oldSlot
+        }
+        viewModelScope.launch {
+            prefsRepo.setAutoArrangeDesktopIcons(false)
+            prefsRepo.saveDesktopIconGridPositions(next)
+        }
+    }
+
+    fun swapDesktopIconSlots(
+        draggedId: String,
+        targetId: String,
+        currentResolvedSlots: Map<String, DesktopGridSlot>
+    ) {
+        if (draggedId == targetId) return
+        val next = currentResolvedSlots.toMutableMap()
+        val a = next[draggedId]
+        val b = next[targetId]
+        if (a != null && b != null) {
+            next[draggedId] = b
+            next[targetId] = a
+            viewModelScope.launch {
+                prefsRepo.setAutoArrangeDesktopIcons(false)
+                prefsRepo.saveDesktopIconGridPositions(next)
+            }
+        }
+    }
+
     fun getCapturedPhotosDir(): File {
         val extPictures = File(systemRepo.getPrimaryStorageRoot(), "Pictures/DeskDroid")
         if (extPictures.exists() || extPictures.mkdirs()) return extPictures
@@ -1865,19 +2311,118 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
         return fallback
     }
 
-    // Notepad
+    // Multi-Tab Notepad
+    fun openFileInNotepad(path: String) {
+        hasUserEditedNotepad = true
+        val existing = _notepadTabs.value.firstOrNull { it.filePath == path }
+        if (existing != null) {
+            _activeNotepadTabId.value = existing.id
+            _notepadContent.value = existing.content
+            _notepadFilePath.value = existing.filePath
+            scheduleSaveNotepadTabs(debounce = false)
+            openAppWindow(DesktopAppType.NOTEPAD, payload = path, customTitle = existing.title)
+            return
+        }
+        viewModelScope.launch {
+            systemRepo.readTextFile(path).onSuccess { text ->
+                val f = File(path)
+                val tab = NotepadTabItem(
+                    id = UUID.randomUUID().toString(),
+                    title = f.name,
+                    filePath = path,
+                    content = text,
+                    isDirty = false
+                )
+                _notepadTabs.update { it + tab }
+                _activeNotepadTabId.value = tab.id
+                _notepadContent.value = text
+                _notepadFilePath.value = path
+                scheduleSaveNotepadTabs(debounce = false)
+                openAppWindow(DesktopAppType.NOTEPAD, payload = path, customTitle = f.name)
+            }.onFailure {
+                _fileStatusMessage.value = "Could not open text file: ${it.message}"
+            }
+        }
+    }
+
+    fun addNotepadTab() {
+        hasUserEditedNotepad = true
+        val idx = _notepadTabs.value.size + 1
+        val tab = NotepadTabItem(
+            id = UUID.randomUUID().toString(),
+            title = "Untitled $idx",
+            filePath = "",
+            content = "",
+            isDirty = false
+        )
+        _notepadTabs.update { it + tab }
+        _activeNotepadTabId.value = tab.id
+        _notepadContent.value = ""
+        _notepadFilePath.value = ""
+        scheduleSaveNotepadTabs(debounce = false)
+    }
+
+    fun selectNotepadTab(tabId: String) {
+        hasUserEditedNotepad = true
+        val tab = _notepadTabs.value.firstOrNull { it.id == tabId } ?: return
+        _activeNotepadTabId.value = tabId
+        _notepadContent.value = tab.content
+        _notepadFilePath.value = tab.filePath
+        scheduleSaveNotepadTabs(debounce = false)
+    }
+
+    fun closeNotepadTab(tabId: String) {
+        hasUserEditedNotepad = true
+        val current = _notepadTabs.value
+        if (current.size <= 1) {
+            val reset = NotepadTabItem(
+                id = UUID.randomUUID().toString(),
+                title = "Untitled 1",
+                filePath = "",
+                content = "",
+                isDirty = false
+            )
+            _notepadTabs.value = listOf(reset)
+            _activeNotepadTabId.value = reset.id
+            _notepadContent.value = ""
+            _notepadFilePath.value = ""
+            scheduleSaveNotepadTabs(debounce = false)
+            return
+        }
+        val filtered = current.filterNot { it.id == tabId }
+        _notepadTabs.value = filtered
+        if (_activeNotepadTabId.value == tabId) {
+            val next = filtered.last()
+            _activeNotepadTabId.value = next.id
+            _notepadContent.value = next.content
+            _notepadFilePath.value = next.filePath
+        }
+        scheduleSaveNotepadTabs(debounce = false)
+    }
+
     fun updateNotepadText(text: String) {
+        hasUserEditedNotepad = true
         _notepadContent.value = text
+        val activeId = _activeNotepadTabId.value
+        _notepadTabs.update { list ->
+            list.map { tab ->
+                if (tab.id == activeId) tab.copy(content = text, isDirty = true) else tab
+            }
+        }
+        scheduleSaveNotepadTabs(debounce = true)
     }
 
     fun createNewNote() {
-        _notepadContent.value = ""
-        _notepadFilePath.value = ""
+        addNotepadTab()
     }
 
     fun saveCurrentNote(customFileName: String? = null) {
+        hasUserEditedNotepad = true
         viewModelScope.launch {
-            val existingPath = _notepadFilePath.value
+            val activeId = _activeNotepadTabId.value
+            val activeTab = _notepadTabs.value.firstOrNull { it.id == activeId }
+            val contentToSave = activeTab?.content ?: _notepadContent.value
+            val existingPath = activeTab?.filePath ?: _notepadFilePath.value
             val targetPath = when {
                 !customFileName.isNullOrBlank() -> {
                     val notesDir = File(systemRepo.getPrimaryStorageRoot(), "Documents")
@@ -1893,18 +2438,282 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     File(notesDir, "Note_$stamp.txt").absolutePath
                 }
             }
-            systemRepo.writeTextFile(targetPath, _notepadContent.value).onSuccess { savedPath ->
+            systemRepo.writeTextFile(targetPath, contentToSave).onSuccess { savedPath ->
+                val savedName = File(savedPath).name
                 _notepadFilePath.value = savedPath
-                prefsRepo.saveNotepad(_notepadContent.value, savedPath)
-                _fileStatusMessage.value = "Saved: ${File(savedPath).name}"
+                _notepadTabs.update { list ->
+                    list.map { tab ->
+                        if (tab.id == activeId) {
+                            tab.copy(title = savedName, filePath = savedPath, isDirty = false)
+                        } else tab
+                    }
+                }
+                prefsRepo.saveNotepad(contentToSave, savedPath)
+                prefsRepo.saveNotepadTabs(_notepadTabs.value, _activeNotepadTabId.value)
+                _fileStatusMessage.value = "Saved: $savedName"
                 if (_currentDirectory.value == File(savedPath).parent) {
                     loadDirectory(_currentDirectory.value)
                 }
             }.onFailure {
-                prefsRepo.saveNotepad(_notepadContent.value, existingPath)
+                prefsRepo.saveNotepad(contentToSave, existingPath)
+                prefsRepo.saveNotepadTabs(_notepadTabs.value, _activeNotepadTabId.value)
                 _fileStatusMessage.value = "Saved in internal workspace"
             }
         }
+    }
+
+    // DeskCode Editor
+    fun refreshCodeWorkspaceTree(dirPath: String = _codeWorkspaceRoot.value) {
+        _codeWorkspaceRoot.value = dirPath
+        viewModelScope.launch {
+            _codeWorkspaceFiles.value = systemRepo.listDirectory(dirPath)
+        }
+    }
+
+    fun openFileInCodeEditor(path: String) {
+        hasUserEditedCode = true
+        val f = File(path)
+        if (f.isDirectory) {
+            refreshCodeWorkspaceTree(f.absolutePath)
+            openAppWindow(DesktopAppType.CODE_EDITOR)
+            return
+        }
+        val existing = _codeEditorTabs.value.firstOrNull { it.filePath == path }
+        if (existing != null) {
+            _activeCodeTabId.value = existing.id
+            scheduleSaveCodeTabs(debounce = false)
+            f.parent?.let { refreshCodeWorkspaceTree(it) }
+            openAppWindow(DesktopAppType.CODE_EDITOR, payload = path, customTitle = existing.title)
+            return
+        }
+        viewModelScope.launch {
+            systemRepo.readTextFile(path).onSuccess { text ->
+                val lang = inferCodeLanguage(f.extension.lowercase())
+                val tab = CodeEditorTabItem(
+                    id = UUID.randomUUID().toString(),
+                    title = f.name,
+                    filePath = f.absolutePath,
+                    content = text,
+                    language = lang,
+                    isDirty = false
+                )
+                _codeEditorTabs.update { it + tab }
+                _activeCodeTabId.value = tab.id
+                scheduleSaveCodeTabs(debounce = false)
+                f.parent?.let { refreshCodeWorkspaceTree(it) }
+                openAppWindow(DesktopAppType.CODE_EDITOR, payload = path, customTitle = f.name)
+            }.onFailure {
+                _fileStatusMessage.value = "Could not open file in DeskCode: ${it.message}"
+            }
+        }
+    }
+
+    fun addNewCodeTab(fileName: String = "script_${_codeEditorTabs.value.size + 1}.py") {
+        hasUserEditedCode = true
+        val ext = fileName.substringAfterLast('.', "txt").lowercase()
+        val tab = CodeEditorTabItem(
+            id = UUID.randomUUID().toString(),
+            title = fileName,
+            filePath = "",
+            content = "",
+            language = inferCodeLanguage(ext),
+            isDirty = false
+        )
+        _codeEditorTabs.update { it + tab }
+        _activeCodeTabId.value = tab.id
+        scheduleSaveCodeTabs(debounce = false)
+    }
+
+    fun selectCodeTab(tabId: String) {
+        hasUserEditedCode = true
+        _activeCodeTabId.value = tabId
+        scheduleSaveCodeTabs(debounce = false)
+    }
+
+    fun closeCodeTab(tabId: String) {
+        hasUserEditedCode = true
+        val current = _codeEditorTabs.value
+        if (current.size <= 1) {
+            val reset = CodeEditorTabItem(
+                id = UUID.randomUUID().toString(),
+                title = "scratch.py",
+                filePath = "",
+                content = "",
+                language = "python",
+                isDirty = false
+            )
+            _codeEditorTabs.value = listOf(reset)
+            _activeCodeTabId.value = reset.id
+            scheduleSaveCodeTabs(debounce = false)
+            return
+        }
+        val filtered = current.filterNot { it.id == tabId }
+        _codeEditorTabs.value = filtered
+        if (_activeCodeTabId.value == tabId) {
+            _activeCodeTabId.value = filtered.last().id
+        }
+        scheduleSaveCodeTabs(debounce = false)
+    }
+
+    fun updateCodeTabContent(tabId: String, content: String) {
+        hasUserEditedCode = true
+        _codeEditorTabs.update { list ->
+            list.map { if (it.id == tabId) it.copy(content = content, isDirty = true) else it }
+        }
+        scheduleSaveCodeTabs(debounce = true)
+    }
+
+    fun saveCodeTab(tabId: String, customFileName: String? = null) {
+        hasUserEditedCode = true
+        val tab = _codeEditorTabs.value.firstOrNull { it.id == tabId } ?: return
+        viewModelScope.launch {
+            val targetPath = when {
+                !customFileName.isNullOrBlank() -> File(_codeWorkspaceRoot.value, customFileName.trim()).absolutePath
+                tab.filePath.isNotBlank() -> tab.filePath
+                else -> File(_codeWorkspaceRoot.value, tab.title.ifBlank { "script.py" }).absolutePath
+            }
+            systemRepo.writeTextFile(targetPath, tab.content).onSuccess { savedPath ->
+                val f = File(savedPath)
+                _codeEditorTabs.update { list ->
+                    list.map {
+                        if (it.id == tabId) {
+                            it.copy(
+                                title = f.name,
+                                filePath = savedPath,
+                                language = inferCodeLanguage(f.extension.lowercase()),
+                                isDirty = false
+                            )
+                        } else it
+                    }
+                }
+                prefsRepo.saveCodeEditorTabs(_codeEditorTabs.value, _activeCodeTabId.value)
+                _fileStatusMessage.value = "Saved ${f.name}"
+                refreshCodeWorkspaceTree(_codeWorkspaceRoot.value)
+                if (_currentDirectory.value == f.parent) loadDirectory(_currentDirectory.value)
+            }.onFailure { err ->
+                prefsRepo.saveCodeEditorTabs(_codeEditorTabs.value, _activeCodeTabId.value)
+                _fileStatusMessage.value = "Save failed: ${err.message}"
+            }
+        }
+    }
+
+    fun runCodeTabInTerminal(tabId: String) {
+        val tab = _codeEditorTabs.value.firstOrNull { it.id == tabId } ?: return
+        viewModelScope.launch {
+            val filePath = if (tab.filePath.isNotBlank() && !tab.isDirty) {
+                tab.filePath
+            } else {
+                val fallbackPath = tab.filePath.ifBlank { File(_codeWorkspaceRoot.value, tab.title.ifBlank { "script.py" }).absolutePath }
+                systemRepo.writeTextFile(fallbackPath, tab.content).getOrElse { fallbackPath }
+            }
+            val file = File(filePath)
+            _codeEditorTabs.update { list ->
+                list.map { if (it.id == tabId) it.copy(title = file.name, filePath = file.absolutePath, isDirty = false) else it }
+            }
+            val cmd = when (file.extension.lowercase()) {
+                "py" -> "python \"${file.name}\""
+                "js" -> "node \"${file.name}\""
+                "sh" -> "bash \"${file.name}\""
+                else -> "cat \"${file.name}\""
+            }
+            openFolderInTerminal(file.parent ?: _codeWorkspaceRoot.value, cmd)
+        }
+    }
+
+    fun openFolderInTerminal(dirPath: String, commandToRun: String? = null) {
+        openAppWindow(DesktopAppType.TERMINAL)
+        viewModelScope.launch {
+            terminalEngine.initializeBootstrapIfNeeded()
+            var waitCount = 0
+            while (terminalUiState.value.bootstrapStatus != com.example.model.TerminalBootstrapStatus.READY && waitCount < 40) {
+                delay(100L)
+                waitCount++
+            }
+            terminalEngine.openNewTab(TerminalProfile.TERMUX_BASH, initialDirPath = dirPath)
+            if (!commandToRun.isNullOrBlank()) {
+                submitTerminalInput(commandToRun)
+            }
+        }
+    }
+
+    private fun inferCodeLanguage(ext: String): String = when (ext) {
+        "kt", "kts" -> "kotlin"
+        "java" -> "java"
+        "py" -> "python"
+        "js", "ts" -> "javascript"
+        "html", "htm" -> "html"
+        "css" -> "css"
+        "json" -> "json"
+        "xml" -> "xml"
+        "md" -> "markdown"
+        "sh", "bash" -> "bash"
+        else -> "text"
+    }
+
+    // Sticky Notes
+    fun addStickyNote(
+        title: String = "Quick Note",
+        content: String = "",
+        color: StickyNoteColor = StickyNoteColor.YELLOW
+    ) = viewModelScope.launch {
+        val note = StickyNoteItem(
+            id = UUID.randomUUID().toString(),
+            title = title.ifBlank { "Quick Note" },
+            content = content,
+            color = color,
+            isPinnedToDesktop = false,
+            updatedAt = System.currentTimeMillis()
+        )
+        prefsRepo.saveStickyNotes(listOf(note) + preferences.value.stickyNotes)
+    }
+
+    fun updateStickyNote(note: StickyNoteItem) = viewModelScope.launch {
+        val updated = preferences.value.stickyNotes.map {
+            if (it.id == note.id) note.copy(updatedAt = System.currentTimeMillis()) else it
+        }
+        prefsRepo.saveStickyNotes(updated)
+    }
+
+    fun deleteStickyNote(noteId: String) = viewModelScope.launch {
+        prefsRepo.saveStickyNotes(preferences.value.stickyNotes.filterNot { it.id == noteId })
+    }
+
+    fun togglePinStickyNote(noteId: String) = viewModelScope.launch {
+        val updated = preferences.value.stickyNotes.map {
+            if (it.id == noteId) it.copy(isPinnedToDesktop = !it.isPinnedToDesktop, updatedAt = System.currentTimeMillis()) else it
+        }
+        prefsRepo.saveStickyNotes(updated)
+    }
+
+    // Focus Sessions Tasks
+    fun addFocusTask(title: String) = viewModelScope.launch {
+        val clean = title.trim()
+        if (clean.isEmpty()) return@launch
+        val item = FocusTaskItem(id = UUID.randomUUID().toString(), title = clean, isDone = false)
+        prefsRepo.saveFocusTasks(preferences.value.focusTasks + item)
+    }
+
+    fun toggleFocusTask(id: String) = viewModelScope.launch {
+        val updated = preferences.value.focusTasks.map {
+            if (it.id == id) it.copy(isDone = !it.isDone) else it
+        }
+        prefsRepo.saveFocusTasks(updated)
+    }
+
+    fun deleteFocusTask(id: String) = viewModelScope.launch {
+        prefsRepo.saveFocusTasks(preferences.value.focusTasks.filterNot { it.id == id })
+    }
+
+    fun recordFocusSessionCompleted() = viewModelScope.launch {
+        val next = preferences.value.focusCompletedToday + 1
+        prefsRepo.setFocusCompletedToday(next)
+        pushNotification(
+            appTitle = "Clock Focus",
+            title = "Focus Session Complete",
+            body = "Completed $next focus session(s) today. Take a quick break!",
+            severity = NotificationSeverity.SUCCESS,
+            targetApp = DesktopAppType.CLOCK
+        )
     }
 
     // Settings
@@ -2000,6 +2809,7 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
     fun setTopEdgeSystemShadeEnabled(enabled: Boolean) = viewModelScope.launch { prefsRepo.setTopEdgeSystemShadeEnabled(enabled) }
     fun setShowWidgetsOnTaskbar(enabled: Boolean) = viewModelScope.launch { prefsRepo.setShowWidgetsOnTaskbar(enabled) }
     fun setShowTaskViewOnTaskbar(enabled: Boolean) = viewModelScope.launch { prefsRepo.setShowTaskViewOnTaskbar(enabled) }
+    fun setIsDarkTheme(isDark: Boolean) = viewModelScope.launch { prefsRepo.setIsDarkTheme(isDark) }
     fun setPerAppLaunchOverride(packageName: String, preference: AppRoutePreference) = viewModelScope.launch {
         prefsRepo.setPerAppLaunchOverride(packageName, preference)
     }
@@ -2425,6 +3235,8 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
                     "snip", "screenshot" -> openAppWindow(DesktopAppType.SNIPPING_TOOL)
                     "bitlocker", "vault" -> openAppWindow(DesktopAppType.BITLOCKER_VAULT)
                     "gpedit", "policy" -> openAppWindow(DesktopAppType.GROUP_POLICY)
+                    "code", "vscode", "deskcode" -> openAppWindow(DesktopAppType.CODE_EDITOR)
+                    "sticky", "stickynotes" -> openAppWindow(DesktopAppType.STICKY_NOTES)
                     else -> ok = false
                 }
                 if (ok) listOf("Launched $arg.") else listOf(AnsiParser.red("Unknown app '$arg'"))

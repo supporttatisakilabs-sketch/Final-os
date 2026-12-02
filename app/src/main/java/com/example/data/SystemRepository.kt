@@ -584,6 +584,44 @@ class SystemRepository(private val context: Context) {
         ArchiveAndVaultOperations.compressToZip(src, outZip)
     }
 
+    suspend fun compressMultipleToZip(sourcePaths: List<String>, targetDirPath: String? = null): Result<File> = withContext(Dispatchers.IO) {
+        val sources = sourcePaths.distinct().map { File(it) }.filter { it.exists() }
+        if (sources.isEmpty()) return@withContext Result.failure(IllegalArgumentException("No files selected"))
+        val parent = targetDirPath?.let { File(it) }?.takeIf { it.isDirectory }
+            ?: sources.first().parentFile
+            ?: getWorkspaceFallbackRoot()
+        val archiveName = if (sources.size == 1) {
+            "${sources.first().nameWithoutExtension.ifBlank { sources.first().name }}.zip"
+        } else {
+            "Archive_${sources.size}_items.zip"
+        }
+        ArchiveAndVaultOperations.compressMultipleToZip(sources, File(parent, archiveName))
+    }
+
+    suspend fun copyFilesBatch(sourcePaths: List<String>, destDirPath: String): Int {
+        var okCount = 0
+        sourcePaths.distinct().forEach { path ->
+            if (copyFile(path, destDirPath)) okCount++
+        }
+        return okCount
+    }
+
+    suspend fun moveFilesBatch(sourcePaths: List<String>, destDirPath: String): Int {
+        var okCount = 0
+        sourcePaths.distinct().forEach { path ->
+            if (moveFile(path, destDirPath)) okCount++
+        }
+        return okCount
+    }
+
+    suspend fun moveBatchToRecycleBin(sourcePaths: List<String>): Int {
+        var okCount = 0
+        sourcePaths.distinct().forEach { path ->
+            if (moveToRecycleBin(path)) okCount++
+        }
+        return okCount
+    }
+
     suspend fun extractZipArchive(zipPath: String): Result<File> = withContext(Dispatchers.IO) {
         val zipFile = File(zipPath)
         val destDir = zipFile.parentFile ?: getWorkspaceFallbackRoot()

@@ -23,7 +23,9 @@ enum class DesktopAppType(val defaultTitle: String) {
     SETTINGS("Settings"),
     SNIPPING_TOOL("Snipping Tool"),
     BITLOCKER_VAULT("BitLocker Vault"),
-    GROUP_POLICY("Group Policy")
+    GROUP_POLICY("Group Policy"),
+    CODE_EDITOR("DeskCode Editor"),
+    STICKY_NOTES("Sticky Notes")
 }
 
 sealed class AppLaunchResolution {
@@ -57,6 +59,13 @@ sealed class DragPayload {
         val fromDesktop: Boolean = false
     ) : DragPayload() {
         override val label: String get() = item.name
+    }
+
+    data class MultipleFiles(
+        val items: List<FileItemNode>,
+        val fromDesktop: Boolean = false
+    ) : DragPayload() {
+        override val label: String get() = "${items.size} items"
     }
 
     data class PinnedFileShortcut(
@@ -212,6 +221,57 @@ enum class DesktopIconSize(val label: String, val iconDp: Int, val cellDp: Int) 
 enum class DesktopSortMode(val label: String) {
     NAME("Name"),
     TYPE("Item type")
+}
+
+data class DesktopGridSlot(
+    val col: Int,
+    val row: Int
+)
+
+enum class StickyNoteColor(val label: String, val darkBgHex: Long, val lightBgHex: Long, val accentHex: Long) {
+    YELLOW("Sunburst", 0xFF3E351B, 0xFFFFF4B8, 0xFFF59E0B),
+    CYAN("Sky Mica", 0xFF1A3344, 0xFFD9F2FF, 0xFF0EA5E9),
+    ROSE("Rose Quartz", 0xFF42212C, 0xFFFFE0EA, 0xFFF43F5E),
+    MINT("Fresh Mint", 0xFF1B3A2C, 0xFFD8F7E3, 0xFF10B981)
+}
+
+data class StickyNoteItem(
+    val id: String,
+    val title: String,
+    val content: String,
+    val color: StickyNoteColor = StickyNoteColor.YELLOW,
+    val isPinnedToDesktop: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class FocusTaskItem(
+    val id: String,
+    val title: String,
+    val isDone: Boolean = false
+)
+
+data class NotepadTabItem(
+    val id: String,
+    val title: String,
+    val filePath: String = "",
+    val content: String = "",
+    val isDirty: Boolean = false
+)
+
+data class CodeEditorTabItem(
+    val id: String,
+    val title: String,
+    val filePath: String,
+    val content: String,
+    val language: String,
+    val isDirty: Boolean = false
+)
+
+enum class ExplorerSortField(val label: String) {
+    NAME("Name"),
+    DATE_MODIFIED("Date modified"),
+    TYPE("Type"),
+    SIZE("Size")
 }
 
 data class DesktopWindow(
@@ -410,7 +470,8 @@ data class DesktopPreferencesState(
     val wallpaperVariant: Int = 0,
     val strictLockOnStart: Boolean = true,
     val insideOnlyMode: Boolean = false,
-    val requireMandatoryLockGate: Boolean = true,
+    val requireMandatoryLockGate: Boolean = false,
+    val hasCompletedStorageOobe: Boolean = false,
     val nightLightEnabled: Boolean = false,
     val iconSize: DesktopIconSize = DesktopIconSize.MEDIUM,
     val pcUserName: String = "Admin PC",
@@ -430,7 +491,15 @@ data class DesktopPreferencesState(
     val topEdgeSystemShadeEnabled: Boolean = true,
     val showWidgetsOnTaskbar: Boolean = true,
     val showTaskViewOnTaskbar: Boolean = true,
-    val perAppLaunchOverrides: Map<String, AppRoutePreference> = emptyMap()
+    val perAppLaunchOverrides: Map<String, AppRoutePreference> = emptyMap(),
+    val isDarkTheme: Boolean = true,
+    val autoArrangeDesktopIcons: Boolean = false,
+    val alignDesktopIconsToGrid: Boolean = true,
+    val desktopIconGridPositions: Map<String, DesktopGridSlot> = emptyMap(),
+    val stickyNotes: List<StickyNoteItem> = emptyList(),
+    val focusTasks: List<FocusTaskItem> = emptyList(),
+    val focusCompletedToday: Int = 0,
+    val terminalFontSizeSp: Float = 10.5f
 )
 
 data class VirtualDesktop(
@@ -544,6 +613,12 @@ fun resolveRunCommand(rawCommand: String): RunCommandResolution {
             RunCommandResolution.OpenApp(DesktopAppType.SYSTEM_MONITOR)
         lower in setOf("secpol.msc", "defender", "security") ->
             RunCommandResolution.OpenApp(DesktopAppType.PERMISSIONS_HUB)
+        lower in setOf("code", "vscode", "deskcode", "editor") ->
+            RunCommandResolution.OpenApp(DesktopAppType.CODE_EDITOR)
+        lower in setOf("sticky", "stickynotes", "stikynot") ->
+            RunCommandResolution.OpenApp(DesktopAppType.STICKY_NOTES)
+        lower in setOf("focus", "pomodoro") ->
+            RunCommandResolution.OpenApp(DesktopAppType.CLOCK)
         lower.startsWith("ms-settings:") -> {
             val tab = when {
                 lower.contains("bluetooth") || lower.contains("devices") || lower.contains("mouse") || lower.contains("touchpad") -> 1

@@ -59,14 +59,9 @@ import com.example.model.DesktopAppType
 import com.example.model.DesktopWindow
 import com.example.model.SystemTelemetry
 import com.example.ui.theme.AmberWarning
-import com.example.ui.theme.CoolGray
-import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassTaskbar
-import com.example.ui.theme.IceWhite
+import com.example.ui.theme.LocalWin11Palette
 import com.example.ui.theme.ShutdownRed
-import com.example.ui.theme.WinControlFill
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -108,9 +103,11 @@ fun DesktopTaskbar(
     onOpenClipboard: () -> Unit = {},
     onVolumeAreaBoundsChanged: (Rect) -> Unit = {},
     onTaskbarBoundsChanged: (Rect) -> Unit = {},
+    onAltTabClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val pal = LocalWin11Palette.current
     var clockText by remember { mutableStateOf("") }
     var dateText by remember { mutableStateOf("") }
     var startBounds by remember { mutableStateOf(Rect.Zero) }
@@ -132,14 +129,14 @@ fun DesktopTaskbar(
             .onGloballyPositioned { coords ->
                 onTaskbarBoundsChanged(coords.boundsInRoot())
             }
-            .background(GlassTaskbar)
+            .background(pal.glassTaskbar)
             .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(GlassBorder)
+                .background(pal.glassBorder)
         )
 
         Box(
@@ -157,7 +154,7 @@ fun DesktopTaskbar(
                         .align(Alignment.CenterStart)
                         .height(36.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (isWidgetsOpen) WinControlFill else Color.Transparent)
+                        .background(if (isWidgetsOpen) pal.controlFill else Color.Transparent)
                         .clickable(onClick = onWidgetsClick)
                         .padding(horizontal = 8.dp)
                         .testTag("taskbar_widgets_button")
@@ -165,19 +162,19 @@ fun DesktopTaskbar(
                     Icon(
                         imageVector = Icons.Rounded.WbSunny,
                         contentDescription = "Widgets",
-                        tint = AmberWarning,
+                        tint = pal.folderAmber,
                         modifier = Modifier.size(16.dp)
                     )
                     Column {
                         Text(
                             text = "${telemetry.cpuPercent.toInt()}% CPU",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = IceWhite
+                            color = pal.textPrimary
                         )
                         Text(
                             text = "D$activeDesktopIndex • Widgets",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = CoolGray
+                            color = pal.textSecondary
                         )
                     }
                 }
@@ -208,7 +205,7 @@ fun DesktopTaskbar(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (isStartMenuOpen) WinControlFill else Color.Transparent)
+                        .background(if (isStartMenuOpen) pal.controlFill else Color.Transparent)
                         .onGloballyPositioned { coords ->
                             val rect = coords.boundsInRoot()
                             startBounds = rect
@@ -228,10 +225,10 @@ fun DesktopTaskbar(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .height(32.dp)
-                        .width(120.dp)
+                        .width(114.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFF2B2B2B))
-                        .border(1.dp, GlassBorder, RoundedCornerShape(16.dp))
+                        .background(pal.controlFill)
+                        .border(1.dp, pal.glassBorder, RoundedCornerShape(16.dp))
                         .clickable(onClick = onStartClick)
                         .padding(horizontal = 10.dp)
                         .testTag("taskbar_search_pill")
@@ -239,29 +236,30 @@ fun DesktopTaskbar(
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = "Search",
-                        tint = IceWhite,
+                        tint = pal.textPrimary,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Search",
                         style = MaterialTheme.typography.bodySmall,
-                        color = CoolGray
+                        color = pal.textSecondary
                     )
                 }
 
-                // Task View (+ Virtual Desktops indicator)
+                // Task View (Tap = Task View, Long-press = Alt+Tab Switcher)
                 if (showTaskView) {
                     Win11TaskbarIcon(
                         isActive = isTaskViewOpen,
                         isOpen = isTaskViewOpen || activeDesktopIndex > 1,
                         onClick = onTaskViewClick,
+                        onLongClick = onAltTabClick,
                         testTag = "taskbar_task_view"
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DynamicFeed,
                             contentDescription = "Task View",
-                            tint = if (isTaskViewOpen) accent else IceWhite,
+                            tint = if (isTaskViewOpen) accent else pal.textPrimary,
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -273,7 +271,8 @@ fun DesktopTaskbar(
                         DesktopAppType.FILE_EXPLORER,
                         DesktopAppType.BROWSER,
                         DesktopAppType.NOTEPAD,
-                        DesktopAppType.PAINT,
+                        DesktopAppType.CODE_EDITOR,
+                        DesktopAppType.STICKY_NOTES,
                         DesktopAppType.TERMINAL,
                         DesktopAppType.SNIPPING_TOOL,
                         DesktopAppType.SETTINGS
@@ -354,14 +353,14 @@ fun DesktopTaskbar(
                     modifier = Modifier
                         .size(24.dp, 34.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (isHiddenTrayOpen) WinControlFill else Color.Transparent)
+                        .background(if (isHiddenTrayOpen) pal.controlFill else Color.Transparent)
                         .clickable(onClick = onToggleHiddenTray)
                         .testTag("taskbar_hidden_tray_button")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowUp,
                         contentDescription = "Show hidden icons",
-                        tint = IceWhite,
+                        tint = pal.textPrimary,
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -385,10 +384,10 @@ fun DesktopTaskbar(
 
                 // Unified Quick Settings Pill (Wi-Fi + Sound + Color-Coded Battery %)
                 val batteryTint = when {
-                    telemetry.isCharging -> EmeraldSuccess
+                    telemetry.isCharging -> pal.successGreen
                     telemetry.batteryPercent <= 20 -> ShutdownRed
-                    telemetry.batteryPercent <= 50 -> AmberWarning
-                    else -> IceWhite
+                    telemetry.batteryPercent <= 50 -> pal.folderAmber
+                    else -> pal.textPrimary
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -396,7 +395,7 @@ fun DesktopTaskbar(
                     modifier = Modifier
                         .height(34.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (isControlCenterOpen) WinControlFill else Color.Transparent)
+                        .background(if (isControlCenterOpen) pal.controlFill else Color.Transparent)
                         .onGloballyPositioned { coords ->
                             onVolumeAreaBoundsChanged(coords.boundsInRoot())
                         }
@@ -407,13 +406,13 @@ fun DesktopTaskbar(
                     Icon(
                         imageVector = if (telemetry.isWifiConnected) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
                         contentDescription = telemetry.networkLabel,
-                        tint = IceWhite,
+                        tint = pal.textPrimary,
                         modifier = Modifier.size(14.dp)
                     )
                     Icon(
                         imageVector = Icons.Rounded.VolumeUp,
                         contentDescription = "Sound",
-                        tint = IceWhite,
+                        tint = pal.textPrimary,
                         modifier = Modifier.size(14.dp)
                     )
                     Icon(
@@ -439,7 +438,7 @@ fun DesktopTaskbar(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (isCalendarOpen) WinControlFill else Color.Transparent)
+                        .background(if (isCalendarOpen) pal.controlFill else Color.Transparent)
                         .clickable(onClick = onToggleCalendar)
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                         .testTag("taskbar_clock_button")
@@ -448,12 +447,12 @@ fun DesktopTaskbar(
                         Text(
                             text = clockText,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = IceWhite
+                            color = pal.textPrimary
                         )
                         Text(
                             text = dateText,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                            color = CoolGray
+                            color = pal.textSecondary
                         )
                     }
                     if (unreadNotificationCount > 0) {
@@ -468,7 +467,7 @@ fun DesktopTaskbar(
                             Text(
                                 text = if (unreadNotificationCount > 9) "9+" else unreadNotificationCount.toString(),
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = Color.Black,
+                                color = pal.onAccent,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -482,7 +481,7 @@ fun DesktopTaskbar(
                         .fillMaxHeight()
                         .padding(vertical = 9.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.22f))
+                        .background(pal.textMuted.copy(alpha = 0.35f))
                         .clickable(onClick = onMinimizeAllClick)
                         .testTag("taskbar_show_desktop")
                 )
@@ -491,16 +490,19 @@ fun DesktopTaskbar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Win11TaskbarIcon(
     isActive: Boolean,
     isHovered: Boolean = false,
     isOpen: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     testTag: String,
     modifier: Modifier = Modifier,
     iconContent: @Composable () -> Unit
 ) {
+    val pal = LocalWin11Palette.current
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -508,12 +510,15 @@ private fun Win11TaskbarIcon(
             .clip(RoundedCornerShape(4.dp))
             .background(
                 when {
-                    isActive -> WinControlFill
-                    isHovered -> WinControlFill.copy(alpha = 0.65f)
+                    isActive -> pal.controlFill
+                    isHovered -> pal.controlFill.copy(alpha = 0.65f)
                     else -> Color.Transparent
                 }
             )
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .testTag(testTag)
     ) {
         iconContent()
@@ -525,7 +530,7 @@ private fun Win11TaskbarIcon(
                     .width(if (isActive) 16.dp else 6.dp)
                     .height(3.dp)
                     .clip(CircleShape)
-                    .background(if (isActive) MaterialTheme.colorScheme.primary else CoolGray)
+                    .background(if (isActive) MaterialTheme.colorScheme.primary else pal.textSecondary)
             )
         }
     }

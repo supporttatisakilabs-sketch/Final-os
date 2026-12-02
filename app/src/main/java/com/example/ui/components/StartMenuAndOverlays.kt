@@ -118,16 +118,12 @@ import com.example.model.VirtualDesktop
 import com.example.system.LivePhoneNotification
 import com.example.system.VirtualMouseController
 import com.example.ui.theme.AmberWarning
-import com.example.ui.theme.CoolGray
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassElevated
-import com.example.ui.theme.IceWhite
+import com.example.ui.theme.LocalWin11Palette
 import com.example.ui.theme.ObsidianDeep
 import com.example.ui.theme.ShutdownRed
 import com.example.ui.theme.WinBlue
-import com.example.ui.theme.WinControlFill
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -163,6 +159,7 @@ fun StartMenuOverlay(
         exit = fadeOut() + slideOutVertically { it / 5 },
         modifier = modifier
     ) {
+        val pal = LocalWin11Palette.current
         var searchQuery by remember { mutableStateOf("") }
         var showAllAppsTab by remember { mutableStateOf(false) }
         var showPowerMenu by remember { mutableStateOf(false) }
@@ -171,6 +168,9 @@ fun StartMenuOverlay(
             listOf(
                 DesktopAppType.FILE_EXPLORER,
                 DesktopAppType.BROWSER,
+                DesktopAppType.CODE_EDITOR,
+                DesktopAppType.NOTEPAD,
+                DesktopAppType.STICKY_NOTES,
                 DesktopAppType.GALLERY,
                 DesktopAppType.CLOCK,
                 DesktopAppType.CALENDAR,
@@ -178,7 +178,6 @@ fun StartMenuOverlay(
                 DesktopAppType.SNIPPING_TOOL,
                 DesktopAppType.BITLOCKER_VAULT,
                 DesktopAppType.GROUP_POLICY,
-                DesktopAppType.NOTEPAD,
                 DesktopAppType.PAINT,
                 DesktopAppType.CAMERA,
                 DesktopAppType.CALCULATOR,
@@ -199,13 +198,13 @@ fun StartMenuOverlay(
 
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = GlassElevated,
+            color = pal.glassElevated,
             modifier = Modifier
                 .padding(10.dp)
                 .widthIn(max = 540.dp)
                 .fillMaxWidth()
                 .height(430.dp)
-                .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+                .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
                 .testTag("start_menu_overlay")
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -216,8 +215,8 @@ fun StartMenuOverlay(
                             .fillMaxWidth()
                             .height(36.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF1F1F1F))
-                            .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+                            .background(pal.inputFill)
+                            .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -226,14 +225,14 @@ fun StartMenuOverlay(
                                 .fillMaxWidth()
                                 .padding(horizontal = 10.dp)
                         ) {
-                            Icon(Icons.Rounded.Search, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = pal.accent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Box(modifier = Modifier.weight(1f)) {
                                 if (searchQuery.isEmpty()) {
                                     Text(
                                         text = "Search for apps, settings, and documents",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = CoolGray
+                                        color = pal.textSecondary
                                     )
                                 }
                                 DisposableEffect(visible) {
@@ -246,8 +245,8 @@ fun StartMenuOverlay(
                                         onSearchQueryChanged(it)
                                     },
                                     singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = IceWhite),
-                                    cursorBrush = SolidColor(CyanAccent),
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = pal.textPrimary),
+                                    cursorBrush = SolidColor(pal.accent),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .onGloballyPositioned { coords ->
@@ -261,7 +260,7 @@ fun StartMenuOverlay(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(1.5.dp)
-                                .background(CyanAccent)
+                                .background(pal.accent)
                         )
                     }
 
@@ -279,17 +278,17 @@ fun StartMenuOverlay(
                                 else -> "Pinned"
                             },
                             style = MaterialTheme.typography.titleSmall,
-                            color = IceWhite
+                            color = pal.textPrimary
                         )
                         if (searchQuery.isBlank()) {
                             Text(
                                 text = if (showAllAppsTab) "< Back" else "All apps >",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = IceWhite,
+                                color = pal.textPrimary,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(WinControlFill)
-                                    .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+                                    .background(pal.controlFill)
+                                    .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
                                     .clickable { showAllAppsTab = !showAllAppsTab }
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             )
@@ -297,10 +296,10 @@ fun StartMenuOverlay(
                             Text(
                                 text = "Clear",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = CyanAccent,
+                                color = pal.accent,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(WinControlFill)
+                                    .background(pal.controlFill)
                                     .clickable {
                                         searchQuery = ""
                                         onSearchQueryChanged("")
@@ -315,7 +314,7 @@ fun StartMenuOverlay(
                     if (searchQuery.isNotBlank()) {
                         if (globalSearchHits.isEmpty()) {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().weight(1f)) {
-                                Text("No matching apps, settings, or workspace files.", style = MaterialTheme.typography.bodySmall, color = CoolGray)
+                                Text("No matching apps, settings, or workspace files.", style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
                             }
                         } else {
                             LazyColumn(
@@ -325,9 +324,9 @@ fun StartMenuOverlay(
                             ) {
                                 items(globalSearchHits, key = { it.id }) { hit ->
                                     val badge = when (hit.kind) {
-                                        GlobalSearchKind.BUILTIN_APP -> "System App" to CyanAccent
-                                        GlobalSearchKind.INSTALLED_APP -> "Android App" to EmeraldSuccess
-                                        GlobalSearchKind.SETTINGS_SECTION -> "Settings" to AmberWarning
+                                        GlobalSearchKind.BUILTIN_APP -> "System App" to pal.accent
+                                        GlobalSearchKind.INSTALLED_APP -> "Android App" to pal.successGreen
+                                        GlobalSearchKind.SETTINGS_SECTION -> "Settings" to pal.folderAmber
                                         GlobalSearchKind.WORKSPACE_FILE -> "File" to Color(0xFFA78BFA)
                                     }
                                     Row(
@@ -335,7 +334,7 @@ fun StartMenuOverlay(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(WinControlFill.copy(alpha = 0.65f))
+                                            .background(pal.controlFill.copy(alpha = 0.72f))
                                             .clickable { onClickSearchHit(hit) }
                                             .padding(horizontal = 10.dp, vertical = 7.dp)
                                     ) {
@@ -348,8 +347,8 @@ fun StartMenuOverlay(
                                         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
                                         Spacer(modifier = Modifier.width(10.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(hit.title, style = MaterialTheme.typography.bodySmall, color = IceWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text(hit.subtitle, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = CoolGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(hit.title, style = MaterialTheme.typography.bodySmall, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(hit.subtitle, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                         Text(
                                             text = badge.first,
@@ -430,7 +429,7 @@ fun StartMenuOverlay(
                                     Text(
                                         text = appType.defaultTitle,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = IceWhite,
+                                        color = pal.textPrimary,
                                         maxLines = 1,
                                         textAlign = TextAlign.Center,
                                         overflow = TextOverflow.Ellipsis
@@ -440,7 +439,7 @@ fun StartMenuOverlay(
                         }
 
                         Spacer(modifier = Modifier.height(8.dp))
-                        HorizontalDivider(color = GlassBorder)
+                        HorizontalDivider(color = pal.glassBorder)
                         Spacer(modifier = Modifier.height(8.dp))
 
                         Row(
@@ -448,11 +447,11 @@ fun StartMenuOverlay(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Recommended", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                            Text("Recommended", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                             Text(
                                 text = "More >",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CoolGray,
+                                color = pal.textSecondary,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
                                     .clickable { onOpenBuiltInApp(DesktopAppType.FILE_EXPLORER) }
@@ -473,7 +472,7 @@ fun StartMenuOverlay(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(WinControlFill.copy(alpha = 0.55f))
+                                        .background(pal.controlFill.copy(alpha = 0.65f))
                                         .clickable { onOpenRecommended(item) }
                                         .padding(horizontal = 8.dp, vertical = 6.dp)
                                 ) {
@@ -488,14 +487,14 @@ fun StartMenuOverlay(
                                         Text(
                                             text = item.title,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = IceWhite,
+                                            color = pal.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = item.subtitle,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                            color = CoolGray,
+                                            color = pal.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -586,7 +585,7 @@ fun StartMenuOverlay(
                                         Text(
                                             text = app.label,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = IceWhite,
+                                            color = pal.textPrimary,
                                             modifier = Modifier.weight(1f)
                                         )
                                         IconButton(
@@ -596,7 +595,7 @@ fun StartMenuOverlay(
                                             Icon(
                                                 imageVector = Icons.Rounded.PushPin,
                                                 contentDescription = "Pin",
-                                                tint = if (isPinned) MaterialTheme.colorScheme.primary else CoolGray.copy(alpha = 0.4f),
+                                                tint = if (isPinned) pal.accent else pal.textSecondary.copy(alpha = 0.55f),
                                                 modifier = Modifier.size(14.dp)
                                             )
                                         }
@@ -607,7 +606,7 @@ fun StartMenuOverlay(
                     }
                 }
 
-                HorizontalDivider(color = GlassBorder)
+                HorizontalDivider(color = pal.glassBorder)
 
                 // Win11 Start Footer
                 Row(
@@ -615,7 +614,7 @@ fun StartMenuOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF1F1F1F))
+                        .background(pal.subtleFill)
                         .padding(horizontal = 18.dp, vertical = 10.dp)
                 ) {
                     Row(
@@ -635,7 +634,7 @@ fun StartMenuOverlay(
                             Icon(Icons.Rounded.Person, contentDescription = null, tint = Color.Black, modifier = Modifier.size(17.dp))
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(userName, style = MaterialTheme.typography.bodySmall, color = IceWhite)
+                        Text(userName, style = MaterialTheme.typography.bodySmall, color = pal.textPrimary)
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -646,7 +645,7 @@ fun StartMenuOverlay(
                             },
                             modifier = Modifier.size(34.dp)
                         ) {
-                            Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = IceWhite, modifier = Modifier.size(17.dp))
+                            Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = pal.textPrimary, modifier = Modifier.size(17.dp))
                         }
 
                         var powerBtnBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
@@ -656,15 +655,15 @@ fun StartMenuOverlay(
                                 modifier = Modifier
                                     .onGloballyPositioned { powerBtnBounds = it.boundsInRoot() }
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(WinControlFill)
-                                    .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+                                    .background(pal.controlFill)
+                                    .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
                                     .clickable { showPowerMenu = true }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                                     .testTag("start_menu_shutdown_button")
                             ) {
                                 Icon(Icons.Rounded.PowerSettingsNew, contentDescription = "Power", tint = ShutdownRed, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(5.dp))
-                                Text("Power", style = MaterialTheme.typography.bodySmall, color = IceWhite)
+                                Text("Power", style = MaterialTheme.typography.bodySmall, color = pal.textPrimary)
                             }
                             OsInWindowDropdownMenu(
                                 expanded = showPowerMenu,
@@ -718,6 +717,7 @@ fun ControlCenterOverlay(
     onVolumeZoneBoundsChanged: (Rect) -> Unit,
     onOrientationChange: (OrientationPreference) -> Unit,
     onToggleNightLight: () -> Unit,
+    onToggleTheme: () -> Unit = {},
     onToggleTrackpad: () -> Unit,
     onToggleLockTask: () -> Unit,
     onOpenPermissionsHub: () -> Unit,
@@ -728,6 +728,7 @@ fun ControlCenterOverlay(
     onPullPhoneQuickSettings: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val pal = LocalWin11Palette.current
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically { it / 5 },
@@ -736,12 +737,12 @@ fun ControlCenterOverlay(
     ) {
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = GlassElevated,
+            color = pal.glassElevated,
             modifier = Modifier
                 .padding(10.dp)
                 .widthIn(max = 360.dp)
                 .fillMaxWidth()
-                .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+                .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
                 .testTag("control_center_overlay")
         ) {
             Column(
@@ -812,10 +813,10 @@ fun ControlCenterOverlay(
                         modifier = Modifier.weight(1f)
                     )
                     QuickTileButton(
-                        icon = Icons.Rounded.Tune,
-                        label = "Phone Tiles",
-                        isActive = telemetry.isAccessibilityServiceEnabled,
-                        onClick = onPullPhoneQuickSettings,
+                        icon = if (preferences.isDarkTheme) Icons.Rounded.NightlightRound else Icons.Rounded.WbSunny,
+                        label = if (preferences.isDarkTheme) "Dark Mica" else "Light Mica",
+                        isActive = !preferences.isDarkTheme,
+                        onClick = onToggleTheme,
                         modifier = Modifier.weight(1f)
                     )
                     QuickTileButton(
@@ -828,7 +829,7 @@ fun ControlCenterOverlay(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Brightness6, contentDescription = "Brightness", tint = IceWhite, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Brightness6, contentDescription = "Brightness", tint = pal.textPrimary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Win11Slider(
                         value = brightnessFraction,
@@ -841,7 +842,7 @@ fun ControlCenterOverlay(
                     Text(
                         text = "${(brightnessFraction * 100f).roundToInt()}%",
                         style = MaterialTheme.typography.labelSmall,
-                        color = CoolGray,
+                        color = pal.textSecondary,
                         modifier = Modifier.width(34.dp)
                     )
                 }
@@ -864,7 +865,7 @@ fun ControlCenterOverlay(
                         onClick = { onAdjustVolumeStep(-1) },
                         modifier = Modifier.size(30.dp).testTag("control_volume_down")
                     ) {
-                        Icon(Icons.Rounded.Remove, contentDescription = "Volume Down", tint = IceWhite, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Remove, contentDescription = "Volume Down", tint = pal.textPrimary, modifier = Modifier.size(15.dp))
                     }
                     Win11Slider(
                         value = volumeFraction,
@@ -877,17 +878,17 @@ fun ControlCenterOverlay(
                         onClick = { onAdjustVolumeStep(1) },
                         modifier = Modifier.size(30.dp).testTag("control_volume_up")
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Volume Up", tint = IceWhite, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.Add, contentDescription = "Volume Up", tint = pal.textPrimary, modifier = Modifier.size(15.dp))
                     }
                     Text(
                         text = "${(volumeFraction * 100f).roundToInt()}%",
                         style = MaterialTheme.typography.labelSmall,
-                        color = IceWhite,
+                        color = pal.textPrimary,
                         modifier = Modifier.width(34.dp)
                     )
                 }
 
-                HorizontalDivider(color = GlassBorder)
+                HorizontalDivider(color = pal.glassBorder)
 
                 Row(
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -897,10 +898,15 @@ fun ControlCenterOverlay(
                     Text(
                         text = "${telemetry.batteryPercent}% • ${telemetry.ipAddress}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = CoolGray
+                        color = pal.textSecondary
                     )
-                    IconButton(onClick = onOpenSettings, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = IceWhite, modifier = Modifier.size(17.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onPullPhoneQuickSettings, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Tune, contentDescription = "Phone Tiles", tint = pal.textPrimary, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(onClick = onOpenSettings, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = pal.textPrimary, modifier = Modifier.size(17.dp))
+                        }
                     }
                 }
             }
@@ -915,6 +921,7 @@ fun VolumeOsdOverlay(
     isWheelVolumeMode: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val pal = LocalWin11Palette.current
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(),
@@ -923,11 +930,11 @@ fun VolumeOsdOverlay(
     ) {
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = GlassElevated,
+            color = pal.glassElevated,
             modifier = Modifier
                 .padding(top = 18.dp)
                 .width(236.dp)
-                .border(1.dp, CyanAccent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                .border(1.dp, pal.accent.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
                 .testTag("volume_osd_hud")
         ) {
             Row(
@@ -938,7 +945,7 @@ fun VolumeOsdOverlay(
                 Icon(
                     imageVector = if (volumeFraction <= 0.01f) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
                     contentDescription = "Volume level",
-                    tint = CyanAccent,
+                    tint = pal.accent,
                     modifier = Modifier.size(20.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -949,20 +956,20 @@ fun VolumeOsdOverlay(
                         Text(
                             text = if (isWheelVolumeMode) "Mouse Wheel Sound" else "Volume",
                             style = MaterialTheme.typography.labelSmall,
-                            color = CoolGray
+                            color = pal.textSecondary
                         )
                         Text(
                             text = "${(volumeFraction * 100f).roundToInt()}%",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = IceWhite
+                            color = pal.textPrimary
                         )
                     }
                     Spacer(modifier = Modifier.height(5.dp))
                     LinearProgressIndicator(
                         progress = { volumeFraction.coerceIn(0f, 1f) },
-                        color = CyanAccent,
-                        trackColor = Color(0xFF1A1A1A),
+                        color = pal.accent,
+                        trackColor = pal.subtleFill,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(5.dp)
@@ -982,14 +989,15 @@ private fun QuickTileButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val pal = LocalWin11Palette.current
     val accent = MaterialTheme.colorScheme.primary
-    val fg = if (isActive) Color.Black else IceWhite
+    val fg = if (isActive) Color.Black else pal.textPrimary
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(if (isActive) accent else WinControlFill)
-            .border(1.dp, if (isActive) accent else GlassBorder, RoundedCornerShape(4.dp))
+            .background(if (isActive) accent else pal.controlFill)
+            .border(1.dp, if (isActive) accent else pal.glassBorder, RoundedCornerShape(4.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp, horizontal = 4.dp)
     ) {
@@ -1028,6 +1036,7 @@ fun CalendarFlyoutOverlay(
         exit = fadeOut() + slideOutVertically { it / 5 },
         modifier = modifier
     ) {
+        val pal = LocalWin11Palette.current
         val accent = MaterialTheme.colorScheme.primary
         val cal = remember { Calendar.getInstance() }
         val today = cal.get(Calendar.DAY_OF_MONTH)
@@ -1045,10 +1054,10 @@ fun CalendarFlyoutOverlay(
             // Action Center Notification Stack (OS + Live Phone Notifications)
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = GlassElevated,
+                color = pal.glassElevated,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+                    .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
                     .testTag("action_center_notifications")
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(12.dp)) {
@@ -1063,7 +1072,7 @@ fun CalendarFlyoutOverlay(
                             Text(
                                 text = "Notifications ($totalNotifCount)",
                                 style = MaterialTheme.typography.titleSmall,
-                                color = IceWhite
+                                color = pal.textPrimary
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1073,7 +1082,7 @@ fun CalendarFlyoutOverlay(
                                 color = accent,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(WinControlFill)
+                                    .background(pal.controlFill)
                                     .clickable(onClick = onPullPhoneShade)
                                     .padding(horizontal = 7.dp, vertical = 3.dp)
                             )
@@ -1084,7 +1093,7 @@ fun CalendarFlyoutOverlay(
                                     color = accent,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
-                                        .background(WinControlFill)
+                                        .background(pal.controlFill)
                                         .clickable(onClick = onClearAllNotifications)
                                         .padding(horizontal = 7.dp, vertical = 3.dp)
                                         .testTag("notifications_clear_all")
@@ -1108,7 +1117,7 @@ fun CalendarFlyoutOverlay(
                             Text(
                                 text = "Mirror live phone notifications here",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = IceWhite,
+                                color = pal.textPrimary,
                                 modifier = Modifier.weight(1f)
                             )
                             Text(
@@ -1124,7 +1133,7 @@ fun CalendarFlyoutOverlay(
                         Text(
                             text = "No new notifications",
                             style = MaterialTheme.typography.bodySmall,
-                            color = CoolGray,
+                            color = pal.textSecondary,
                             modifier = Modifier.padding(vertical = 6.dp)
                         )
                     } else {
@@ -1138,7 +1147,7 @@ fun CalendarFlyoutOverlay(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(WinControlFill)
+                                        .background(pal.controlFill)
                                         .border(1.dp, EmeraldSuccess.copy(alpha = 0.42f), RoundedCornerShape(6.dp))
                                         .clickable { onClickLivePhoneNotification(pn) }
                                         .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -1151,12 +1160,12 @@ fun CalendarFlyoutOverlay(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("${pn.appName} • ${pn.title}", style = MaterialTheme.typography.labelSmall, color = IceWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(pn.text, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = CoolGray, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text("${pn.appName} • ${pn.title}", style = MaterialTheme.typography.labelSmall, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(pn.text, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = pal.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                     if (!pn.isOngoing) {
                                         IconButton(onClick = { onDismissLivePhoneNotification(pn.key) }, modifier = Modifier.size(20.dp)) {
-                                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss phone notification", tint = CoolGray, modifier = Modifier.size(12.dp))
+                                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss phone notification", tint = pal.textSecondary, modifier = Modifier.size(12.dp))
                                         }
                                     }
                                 }
@@ -1173,7 +1182,7 @@ fun CalendarFlyoutOverlay(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(WinControlFill)
+                                        .background(pal.controlFill)
                                         .border(1.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
                                         .clickable { onClickNotification(n) }
                                         .padding(horizontal = 8.dp, vertical = 6.dp)
@@ -1191,11 +1200,11 @@ fun CalendarFlyoutOverlay(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("${n.appTitle} • ${n.title}", style = MaterialTheme.typography.labelSmall, color = IceWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(n.body, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = CoolGray, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text("${n.appTitle} • ${n.title}", style = MaterialTheme.typography.labelSmall, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(n.body, style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = pal.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                     IconButton(onClick = { onDismissNotification(n.id) }, modifier = Modifier.size(20.dp)) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = CoolGray, modifier = Modifier.size(12.dp))
+                                        Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = pal.textSecondary, modifier = Modifier.size(12.dp))
                                     }
                                 }
                             }
@@ -1207,10 +1216,10 @@ fun CalendarFlyoutOverlay(
             // Monthly Calendar Surface
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = GlassElevated,
+                color = pal.glassElevated,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+                    .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
             ) {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1221,19 +1230,19 @@ fun CalendarFlyoutOverlay(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(fullDate, style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                        Text(fullDate, style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                         Text(
                             text = "Open App",
                             style = MaterialTheme.typography.labelSmall,
                             color = CyanAccent,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(WinControlFill)
+                                .background(pal.controlFill)
                                 .clickable(onClick = onOpenCalendarApp)
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
-                    HorizontalDivider(color = GlassBorder)
+                    HorizontalDivider(color = pal.glassBorder)
                     Text(monthTitle, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = CyanAccent)
 
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -1241,7 +1250,7 @@ fun CalendarFlyoutOverlay(
                             Text(
                                 text = d,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CoolGray,
+                                color = pal.textSecondary,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.width(30.dp)
                             )
@@ -1268,13 +1277,13 @@ fun CalendarFlyoutOverlay(
                                     text = d.toString(),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isToday) Color.Black else IceWhite
+                                    color = if (isToday) Color.Black else pal.textPrimary
                                 )
                             }
                         }
                     }
 
-                    HorizontalDivider(color = GlassBorder)
+                    HorizontalDivider(color = pal.glassBorder)
                     Text(
                         text = "System Healthy • ${telemetry.androidVersion}",
                         style = MaterialTheme.typography.labelSmall,
@@ -1301,13 +1310,14 @@ fun TaskViewOverlay(
     onDismiss: () -> Unit
 ) {
     if (!visible) return
+    val pal = LocalWin11Palette.current
     val visibleWindows = remember(windows, activeDesktopIndex) {
         windows.filter { it.desktopIndex == 0 || it.desktopIndex == activeDesktopIndex }
     }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xC8101010))
+            .background(if (pal.isDark) Color(0xC8101010) else Color(0xB8E2E8F0))
             .clickable(onClick = onDismiss)
             .padding(20.dp)
             .testTag("task_view_overlay")
@@ -1328,10 +1338,10 @@ fun TaskViewOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(if (isCurrent) WinBlue.copy(alpha = 0.45f) else GlassElevated)
+                            .background(if (isCurrent) pal.accent.copy(alpha = 0.28f) else pal.glassElevated)
                             .border(
                                 1.dp,
-                                if (isCurrent) CyanAccent else GlassBorder,
+                                if (isCurrent) pal.accent else pal.glassBorder,
                                 RoundedCornerShape(8.dp)
                             )
                             .clickable { onSelectDesktop(desk.index) }
@@ -1341,13 +1351,13 @@ fun TaskViewOverlay(
                         Icon(
                             imageVector = Icons.Rounded.DesktopWindows,
                             contentDescription = null,
-                            tint = if (isCurrent) CyanAccent else CoolGray,
+                            tint = if (isCurrent) CyanAccent else pal.textSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Column {
-                            Text(desk.name, style = MaterialTheme.typography.titleSmall, color = IceWhite)
-                            Text("$count windows", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = CoolGray)
+                            Text(desk.name, style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
+                            Text("$count windows", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = pal.textSecondary)
                         }
                         if (virtualDesktops.size > 1) {
                             Spacer(modifier = Modifier.width(6.dp))
@@ -1355,7 +1365,7 @@ fun TaskViewOverlay(
                                 onClick = { onCloseDesktop(desk.index) },
                                 modifier = Modifier.size(22.dp)
                             ) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Close ${desk.name}", tint = CoolGray, modifier = Modifier.size(13.dp))
+                                Icon(Icons.Rounded.Close, contentDescription = "Close ${desk.name}", tint = pal.textSecondary, modifier = Modifier.size(13.dp))
                             }
                         }
                     }
@@ -1364,15 +1374,15 @@ fun TaskViewOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(WinControlFill)
-                        .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+                        .background(pal.controlFill)
+                        .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
                         .clickable(onClick = onAddDesktop)
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                         .testTag("virtual_desktop_add_button")
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = "New desktop", tint = CyanAccent, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("New desktop", style = MaterialTheme.typography.bodySmall, color = IceWhite)
+                    Text("New desktop", style = MaterialTheme.typography.bodySmall, color = pal.textPrimary)
                 }
             }
 
@@ -1380,13 +1390,13 @@ fun TaskViewOverlay(
             Text(
                 text = "Windows on Desktop $activeDesktopIndex (${visibleWindows.size})",
                 style = MaterialTheme.typography.titleMedium,
-                color = IceWhite
+                color = pal.textPrimary
             )
             Spacer(modifier = Modifier.height(10.dp))
 
             if (visibleWindows.isEmpty()) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Text("No open windows on Desktop $activeDesktopIndex", style = MaterialTheme.typography.bodyMedium, color = CoolGray)
+                    Text("No open windows on Desktop $activeDesktopIndex", style = MaterialTheme.typography.bodyMedium, color = pal.textSecondary)
                 }
             } else {
                 LazyVerticalGrid(
@@ -1399,10 +1409,10 @@ fun TaskViewOverlay(
                         val nextDesktop = virtualDesktops.firstOrNull { it.index != activeDesktopIndex }
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = GlassElevated,
+                            color = pal.glassElevated,
                             modifier = Modifier
                                 .height(122.dp)
-                                .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+                                .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
                                 .clickable { onFocusWindow(win.id) }
                         ) {
                             Column(
@@ -1425,13 +1435,13 @@ fun TaskViewOverlay(
                                         Text(
                                             text = win.title,
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = IceWhite,
+                                            color = pal.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     IconButton(onClick = { onCloseWindow(win.id) }, modifier = Modifier.size(24.dp)) {
-                                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = CoolGray, modifier = Modifier.size(14.dp))
+                                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = pal.textSecondary, modifier = Modifier.size(14.dp))
                                     }
                                 }
                                 Row(
@@ -1449,13 +1459,13 @@ fun TaskViewOverlay(
                                             verticalAlignment = Alignment.CenterVertically,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(4.dp))
-                                                .background(WinControlFill)
+                                                .background(pal.controlFill)
                                                 .clickable { onMoveWindowToDesktop(win.id, nextDesktop.index) }
                                                 .padding(horizontal = 6.dp, vertical = 3.dp)
                                         ) {
                                             Icon(Icons.Rounded.SwapHoriz, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(12.dp))
                                             Spacer(modifier = Modifier.width(3.dp))
-                                            Text("-> D${nextDesktop.index}", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = IceWhite)
+                                            Text("-> D${nextDesktop.index}", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = pal.textPrimary)
                                         }
                                     }
                                 }
@@ -1478,6 +1488,7 @@ fun ShutdownDialogAndOverlay(
     onConfirmShutdown: (ShutdownExitMode) -> Unit
 ) {
     if (isDialogOpen && !isShuttingDown) {
+        val pal = LocalWin11Palette.current
         var enteredPin by remember { mutableStateOf("") }
         var pinError by remember { mutableStateOf(false) }
 
@@ -1491,12 +1502,12 @@ fun ShutdownDialogAndOverlay(
         ) {
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = GlassElevated,
+                color = pal.glassElevated,
                 modifier = Modifier
                     .padding(24.dp)
                     .widthIn(max = 410.dp)
                     .fillMaxWidth()
-                    .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+                    .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
                     .clickable(enabled = true) {}
             ) {
                 Column(
@@ -1510,7 +1521,7 @@ fun ShutdownDialogAndOverlay(
                         modifier = Modifier.size(34.dp)
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Text("Shut down DeskDroid OS?", style = MaterialTheme.typography.headlineSmall, color = IceWhite)
+                    Text("Shut down DeskDroid OS?", style = MaterialTheme.typography.headlineSmall, color = pal.textPrimary)
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (isDefaultLauncher) {
@@ -1519,7 +1530,7 @@ fun ShutdownDialogAndOverlay(
                             "Releases screen lock, closes desktop windows, and exits DeskDroid OS."
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = CoolGray,
+                        color = pal.textSecondary,
                         textAlign = TextAlign.Center
                     )
 
@@ -1565,7 +1576,7 @@ fun ShutdownDialogAndOverlay(
                                 "Switch Home & Shut Down",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = IceWhite
+                                color = pal.textPrimary
                             )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
@@ -1579,8 +1590,8 @@ fun ShutdownDialogAndOverlay(
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(WinControlFill)
-                                .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+                                .background(pal.controlFill)
+                                .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
                                 .clickable(onClick = onDismiss)
                                 .testTag("shutdown_cancel_button")
                         ) {
@@ -1588,7 +1599,7 @@ fun ShutdownDialogAndOverlay(
                                 "Cancel",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
-                                color = IceWhite
+                                color = pal.textPrimary
                             )
                         }
                         Row(
@@ -1598,8 +1609,8 @@ fun ShutdownDialogAndOverlay(
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(if (isDefaultLauncher) WinControlFill else ShutdownRed)
-                                .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+                                .background(if (isDefaultLauncher) pal.controlFill else ShutdownRed)
+                                .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
                                 .clickable {
                                     if (requiredPin.isEmpty() || enteredPin == requiredPin) {
                                         val mode = if (isDefaultLauncher) {
@@ -1619,7 +1630,7 @@ fun ShutdownDialogAndOverlay(
                                 text = if (isDefaultLauncher) "Quick Exit Home" else "Shut Down",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = IceWhite,
+                                color = pal.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1631,18 +1642,19 @@ fun ShutdownDialogAndOverlay(
     }
 
     if (isShuttingDown) {
+        val pal = LocalWin11Palette.current
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .background(ObsidianDeep)
+                .background(pal.deepBackdrop)
                 .clickable(enabled = true) {}
                 .testTag("shutting_down_screen")
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(color = CyanAccent)
+                CircularProgressIndicator(color = pal.accent)
                 Spacer(modifier = Modifier.height(16.dp))
-                Text("Shutting down...", style = MaterialTheme.typography.titleMedium, color = IceWhite)
+                Text("Shutting down...", style = MaterialTheme.typography.titleMedium, color = pal.textPrimary)
             }
         }
     }
@@ -1657,6 +1669,7 @@ fun InsideGuardNoticeDialog(
     onDismiss: () -> Unit
 ) {
     if (message.isNullOrBlank()) return
+    val pal = LocalWin11Palette.current
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -1666,21 +1679,21 @@ fun InsideGuardNoticeDialog(
     ) {
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = GlassElevated,
+            color = pal.glassElevated,
             modifier = Modifier
                 .padding(24.dp)
                 .widthIn(max = 390.dp)
                 .fillMaxWidth()
-                .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+                .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
                 .clickable(enabled = true) {}
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Lock, contentDescription = null, tint = CyanAccent)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("DeskDroid System Notice", style = MaterialTheme.typography.titleMedium, color = IceWhite)
+                    Text("DeskDroid System Notice", style = MaterialTheme.typography.titleMedium, color = pal.textPrimary)
                 }
-                Text(message, style = MaterialTheme.typography.bodySmall, color = CoolGray)
+                Text(message, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     if (canOpenExternalApp) {
                         Win11FluentButton(
@@ -1718,6 +1731,7 @@ fun WidgetsFlyoutOverlay(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val pal = LocalWin11Palette.current
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically { it / 5 },
@@ -1726,12 +1740,12 @@ fun WidgetsFlyoutOverlay(
     ) {
         Surface(
             shape = RoundedCornerShape(8.dp),
-            color = GlassElevated,
+            color = pal.glassElevated,
             modifier = Modifier
                 .padding(10.dp)
                 .widthIn(max = 360.dp)
                 .fillMaxWidth()
-                .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+                .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
                 .testTag("widgets_flyout_overlay")
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(14.dp)) {
@@ -1743,43 +1757,43 @@ fun WidgetsFlyoutOverlay(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.WbSunny, contentDescription = null, tint = AmberWarning, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Windows 11 Widgets", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                        Text("Windows 11 Widgets", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                     }
                     Text(
                         text = SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(Date()),
                         style = MaterialTheme.typography.labelSmall,
-                        color = CoolGray
+                        color = pal.textSecondary
                     )
                 }
 
-                HorizontalDivider(color = GlassBorder)
+                HorizontalDivider(color = pal.glassBorder)
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(WinControlFill)
-                            .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+                            .background(pal.controlFill)
+                            .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
                             .clickable(onClick = onOpenTaskManager)
                             .padding(10.dp)
                     ) {
-                        Text("Processor", style = MaterialTheme.typography.labelSmall, color = CoolGray)
+                        Text("Processor", style = MaterialTheme.typography.labelSmall, color = pal.textSecondary)
                         Text("${telemetry.cpuPercent.toInt()}%", style = MaterialTheme.typography.titleMedium, color = CyanAccent)
-                        Text("RAM ${telemetry.ramUsedMb} MB", style = MaterialTheme.typography.labelSmall, color = IceWhite)
+                        Text("RAM ${telemetry.ramUsedMb} MB", style = MaterialTheme.typography.labelSmall, color = pal.textPrimary)
                     }
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(WinControlFill)
-                            .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+                            .background(pal.controlFill)
+                            .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
                             .clickable(onClick = onOpenSettings)
                             .padding(10.dp)
                     ) {
-                        Text("Power & Net", style = MaterialTheme.typography.labelSmall, color = CoolGray)
+                        Text("Power & Net", style = MaterialTheme.typography.labelSmall, color = pal.textSecondary)
                         Text("${telemetry.batteryPercent}%", style = MaterialTheme.typography.titleMedium, color = EmeraldSuccess)
-                        Text(telemetry.networkLabel, style = MaterialTheme.typography.labelSmall, color = IceWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(telemetry.networkLabel, style = MaterialTheme.typography.labelSmall, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -1788,19 +1802,19 @@ fun WidgetsFlyoutOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(4.dp))
-                        .background(WinControlFill)
-                        .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+                        .background(pal.controlFill)
+                        .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
                         .clickable(onClick = onOpenBrowser)
                         .padding(10.dp)
                 ) {
                     Icon(Icons.Rounded.Storage, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Local Disk & Cloud", style = MaterialTheme.typography.bodySmall, color = IceWhite)
+                        Text("Local Disk & Cloud", style = MaterialTheme.typography.bodySmall, color = pal.textPrimary)
                         Text(
                             text = String.format(Locale.US, "%.1f GB used of %.1f GB • Open Edge", telemetry.storageUsedGb, telemetry.storageTotalGb),
                             style = MaterialTheme.typography.labelSmall,
-                            color = CoolGray
+                            color = pal.textSecondary
                         )
                     }
                 }
@@ -1821,6 +1835,7 @@ fun HiddenTrayFlyout(
     onShutdownClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val pal = LocalWin11Palette.current
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically { it / 5 },
@@ -1829,15 +1844,15 @@ fun HiddenTrayFlyout(
     ) {
         Surface(
             shape = RoundedCornerShape(6.dp),
-            color = GlassElevated,
+            color = pal.glassElevated,
             modifier = Modifier
                 .padding(10.dp)
                 .width(196.dp)
-                .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+                .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
                 .testTag("hidden_tray_flyout")
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(10.dp)) {
-                Text("System Tray", style = MaterialTheme.typography.labelSmall, color = CoolGray)
+                Text("System Tray", style = MaterialTheme.typography.labelSmall, color = pal.textSecondary)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                     TrayIconChip(
                         icon = Icons.Rounded.Mouse,
@@ -1885,13 +1900,14 @@ private fun TrayIconChip(
     tintOverride: Color? = null,
     modifier: Modifier = Modifier
 ) {
-    val fg = tintOverride ?: if (active) Color.Black else IceWhite
+    val pal = LocalWin11Palette.current
+    val fg = tintOverride ?: if (active) Color.Black else pal.textPrimary
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(if (active && tintOverride == null) CyanAccent else WinControlFill)
-            .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+            .background(if (active && tintOverride == null) CyanAccent else pal.controlFill)
+            .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 7.dp, horizontal = 4.dp)
     ) {

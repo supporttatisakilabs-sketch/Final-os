@@ -108,6 +108,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -127,6 +135,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.model.DesktopAppType
+import com.example.model.DesktopGridSlot
 import com.example.model.DesktopIconSize
 import com.example.model.DesktopSessionPhase
 import com.example.model.DesktopSortMode
@@ -150,6 +159,8 @@ import com.example.ui.apps.CameraWindow
 import com.example.ui.apps.ClipboardHistoryWindow
 import com.example.ui.apps.ClockWindow
 import com.example.ui.apps.DeskBrowserWindow
+import com.example.ui.apps.DeskCodeEditorWindow
+import com.example.ui.apps.DesktopPinnedStickyNoteCard
 import com.example.ui.apps.FileExplorerWindow
 import com.example.ui.apps.GalleryMediaWindow
 import com.example.ui.apps.GroupPolicyWindow
@@ -160,14 +171,17 @@ import com.example.ui.apps.PermissionsHubWindow
 import com.example.ui.apps.RecycleBinWindow
 import com.example.ui.apps.SettingsWindow
 import com.example.ui.apps.SnippingToolWindow
+import com.example.ui.apps.StickyNotesWindow
 import com.example.ui.apps.SystemMonitorWindow
 import com.example.ui.apps.TaskManagerWindow
 import com.example.ui.apps.TerminalWindow
+import com.example.ui.components.AltTabSwitcherOverlay
 import com.example.ui.components.BootLockGateOverlay
 import com.example.ui.components.CalendarFlyoutOverlay
 import com.example.ui.components.ControlCenterOverlay
 import com.example.ui.components.CursorHoverTooltipOverlay
 import com.example.ui.components.DesktopDropChoiceDialog
+import com.example.ui.components.DesktopDropHotZoneBanner
 import com.example.ui.components.DesktopMouseOverlayLayer
 import com.example.ui.components.DesktopTaskbar
 import com.example.ui.components.DesktopWallpaper
@@ -215,6 +229,7 @@ import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.GlassElevated
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.IndigoAccent
+import com.example.ui.theme.LocalWin11Palette
 import com.example.ui.theme.NightLightAmber
 import com.example.ui.theme.ShutdownRed
 import com.example.viewmodel.DeskDroidViewModel
@@ -301,8 +316,16 @@ fun DesktopShellScreen(
     val activeBrowserTabId by viewModel.activeBrowserTabId.collectAsStateWithLifecycle()
     val notepadText by viewModel.notepadContent.collectAsStateWithLifecycle()
     val notepadPath by viewModel.notepadFilePath.collectAsStateWithLifecycle()
+    val notepadTabs by viewModel.notepadTabs.collectAsStateWithLifecycle()
+    val activeNotepadTabId by viewModel.activeNotepadTabId.collectAsStateWithLifecycle()
+    val codeWorkspaceRoot by viewModel.codeWorkspaceRoot.collectAsStateWithLifecycle()
+    val codeWorkspaceFiles by viewModel.codeWorkspaceFiles.collectAsStateWithLifecycle()
+    val codeEditorTabs by viewModel.codeEditorTabs.collectAsStateWithLifecycle()
+    val activeCodeTabId by viewModel.activeCodeTabId.collectAsStateWithLifecycle()
+    val clipboardFilePaths by viewModel.clipboardFilePaths.collectAsStateWithLifecycle()
+    val isAltTabOpen by viewModel.isAltTabOpen.collectAsStateWithLifecycle()
+    val altTabSelectedIndex by viewModel.altTabSelectedIndex.collectAsStateWithLifecycle()
     val terminalUiState by viewModel.terminalUiState.collectAsStateWithLifecycle()
-    val hasAutoPromptedStartupPerms by viewModel.hasAutoPromptedStartupPerms.collectAsStateWithLifecycle()
     val virtualDesktops by viewModel.virtualDesktops.collectAsStateWithLifecycle()
     val activeDesktopIndex by viewModel.activeDesktopIndex.collectAsStateWithLifecycle()
     val explorerTabs by viewModel.explorerTabs.collectAsStateWithLifecycle()
@@ -421,6 +444,24 @@ fun DesktopShellScreen(
         // If Android auto-denied without showing a prompt (permanently denied), open App Permissions Settings
         if (hasDenied && elapsedMs < 400L) {
             launchSettingsSafely(SystemLockController.openAppDetailsIntents(context))
+        }
+    }
+
+    var pendingJitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val jitSinglePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.refreshSystemState()
+        pendingJitAction?.invoke()
+        pendingJitAction = null
+    }
+
+    fun runWithJitPermission(permission: String, action: () -> Unit) {
+        if (SystemLockController.hasPermission(context, permission)) {
+            action()
+        } else {
+            pendingJitAction = action
+            jitSinglePermLauncher.launch(permission)
         }
     }
 
@@ -565,6 +606,8 @@ fun DesktopShellScreen(
             DesktopShortcut("snip", "Snipping Tool", appType = DesktopAppType.SNIPPING_TOOL),
             DesktopShortcut("vault", "BitLocker Vault", appType = DesktopAppType.BITLOCKER_VAULT),
             DesktopShortcut("gpedit", "Group Policy", appType = DesktopAppType.GROUP_POLICY),
+            DesktopShortcut("code_editor", "DeskCode Editor", appType = DesktopAppType.CODE_EDITOR),
+            DesktopShortcut("sticky_notes", "Sticky Notes", appType = DesktopAppType.STICKY_NOTES),
             DesktopShortcut("clock", "Clock", appType = DesktopAppType.CLOCK),
             DesktopShortcut("calendar", "Calendar", appType = DesktopAppType.CALENDAR),
             DesktopShortcut("clipboard", "Clipboard", appType = DesktopAppType.CLIPBOARD),
@@ -623,8 +666,99 @@ fun DesktopShellScreen(
         shortcutBoundsMap = emptyMap()
     }
 
-    // Complete payload drag-and-drop cleanly when Left button / Drag-Lock / Touch drag ends
+    // Mouse-driven desktop rubber-band marquee selection sync
+    val mouseMarqueeRect = viewModel.mouseController.marqueeSelectionRect
+    LaunchedEffect(mouseMarqueeRect) {
+        if (mouseMarqueeRect != null && viewModel.mouseController.isDesktopMarqueeActive) {
+            selectedShortcutIds = shortcutBoundsMap
+                .filterValues { it.overlaps(mouseMarqueeRect) }
+                .keys
+        }
+    }
+
+    // 2D Desktop Grid Dimensions & Resolved Slot Map (for Free Icon Placement & Drag Reorder)
+    val cellDp = preferences.iconSize.cellDp
+    val iconBoxDp = preferences.iconSize.iconDp
+    val gridWsWidthDp = with(density) { workspaceRootBounds.width.toDp().value }.coerceAtLeast(320f)
+    val gridWsHeightDp = with(density) { workspaceRootBounds.height.toDp().value }.coerceAtLeast(240f)
+    val gridCols = ((gridWsWidthDp - 20f) / (cellDp + 8f)).toInt().coerceAtLeast(3)
+    val gridRows = ((gridWsHeightDp - 24f) / (cellDp + 10f)).toInt().coerceAtLeast(3)
+
+    val resolvedIconSlots = remember(
+        desktopShortcuts,
+        preferences.autoArrangeDesktopIcons,
+        preferences.desktopIconGridPositions,
+        gridCols,
+        gridRows
+    ) {
+        val result = linkedMapOf<String, DesktopGridSlot>()
+        if (preferences.autoArrangeDesktopIcons) {
+            desktopShortcuts.forEachIndexed { idx, shortcut ->
+                result[shortcut.id] = DesktopGridSlot(col = idx / gridRows, row = idx % gridRows)
+            }
+        } else {
+            val occupied = mutableSetOf<DesktopGridSlot>()
+            val saved = preferences.desktopIconGridPositions
+            desktopShortcuts.forEach { shortcut ->
+                val raw = saved[shortcut.id]
+                if (raw != null) {
+                    val clamped = DesktopGridSlot(
+                        col = raw.col.coerceIn(0, (gridCols - 1).coerceAtLeast(0)),
+                        row = raw.row.coerceIn(0, (gridRows - 1).coerceAtLeast(0))
+                    )
+                    if (occupied.add(clamped)) {
+                        result[shortcut.id] = clamped
+                    }
+                }
+            }
+            var scanCol = 0
+            var scanRow = 0
+            desktopShortcuts.forEach { shortcut ->
+                if (shortcut.id !in result) {
+                    while (DesktopGridSlot(scanCol, scanRow) in occupied) {
+                        scanRow++
+                        if (scanRow >= gridRows) {
+                            scanRow = 0
+                            scanCol++
+                        }
+                    }
+                    val slot = DesktopGridSlot(scanCol, scanRow)
+                    occupied.add(slot)
+                    result[shortcut.id] = slot
+                }
+            }
+        }
+        result
+    }
+
     val activeDragPayload = viewModel.mouseController.activeDragPayload
+    val hoveredDesktopGridSlot = remember(
+        activeDragPayload,
+        viewModel.mouseController.cursorPosition,
+        viewModel.mouseController.isDragOverDesktop,
+        workspaceRootBounds,
+        cellDp,
+        gridCols,
+        gridRows
+    ) {
+        val isDesktopIconPayload = activeDragPayload is DragPayload.DesktopIconReorder ||
+            activeDragPayload is DragPayload.PinnedFileShortcut ||
+            (activeDragPayload is DragPayload.FileOrFolder && activeDragPayload.fromDesktop)
+        if (!isDesktopIconPayload || !viewModel.mouseController.isDragOverDesktop) {
+            null
+        } else {
+            val localX = viewModel.mouseController.cursorPosition.x - workspaceRootBounds.left
+            val localY = viewModel.mouseController.cursorPosition.y - workspaceRootBounds.top
+            val xDp = with(density) { localX.toDp().value }
+            val yDp = with(density) { localY.toDp().value }
+            DesktopGridSlot(
+                col = ((xDp - 10f) / (cellDp + 8f)).toInt().coerceIn(0, (gridCols - 1).coerceAtLeast(0)),
+                row = ((yDp - 10f) / (cellDp + 10f)).toInt().coerceIn(0, (gridRows - 1).coerceAtLeast(0))
+            )
+        }
+    }
+
+    // Complete payload drag-and-drop cleanly when Left button / Drag-Lock / Touch drag ends
     val isLeftHeld = viewModel.mouseController.isLeftButtonHeld
     val isDragLockActive = viewModel.mouseController.isDragActive
     LaunchedEffect(activeDragPayload, isLeftHeld, isDragLockActive) {
@@ -633,6 +767,7 @@ fun DesktopShellScreen(
             val dropFolderId = viewModel.mouseController.hoveredDropFolderId
             val hoveredExplorerPath = viewModel.mouseController.hoveredFileExplorerPath
             val overDesktop = viewModel.mouseController.isDragOverDesktop
+            val slotAtDrop = hoveredDesktopGridSlot
             val result = viewModel.mouseController.finishPayloadDrag() ?: return@LaunchedEffect
             val (payload, pos) = result
 
@@ -640,6 +775,7 @@ fun DesktopShellScreen(
             if (targetShortcut != null && targetShortcut.appType == DesktopAppType.RECYCLE_BIN) {
                 when (payload) {
                     is DragPayload.FileOrFolder -> viewModel.deletePathToRecycleBin(payload.item.path)
+                    is DragPayload.MultipleFiles -> viewModel.deletePathsToRecycleBin(payload.items.map { it.path })
                     is DragPayload.PinnedFileShortcut -> viewModel.unpinDesktopFileShortcut(payload.shortcut.id)
                     is DragPayload.DesktopIconReorder -> {
                         val ds = desktopShortcuts.firstOrNull { it.id == payload.shortcutId }
@@ -655,20 +791,26 @@ fun DesktopShellScreen(
             }
 
             if (targetShortcut != null && targetShortcut.isDirectory && targetShortcut.filePath != null) {
-                val srcPath = when (payload) {
-                    is DragPayload.FileOrFolder -> payload.item.path
-                    is DragPayload.PinnedFileShortcut -> payload.shortcut.path
-                    else -> null
-                }
-                if (srcPath != null && srcPath != targetShortcut.filePath) {
+                val srcPaths = when (payload) {
+                    is DragPayload.FileOrFolder -> listOf(payload.item.path)
+                    is DragPayload.MultipleFiles -> payload.items.map { it.path }
+                    is DragPayload.PinnedFileShortcut -> listOf(payload.shortcut.path)
+                    else -> emptyList()
+                }.filter { it != targetShortcut.filePath }
+                if (srcPaths.isNotEmpty()) {
                     pendingFolderDrop = Triple(payload, targetShortcut.filePath, targetShortcut.label)
                     return@LaunchedEffect
                 }
             }
 
-            if (!overDesktop && hoveredExplorerPath != null && payload is DragPayload.FileOrFolder) {
+            if (!overDesktop && hoveredExplorerPath != null && (payload is DragPayload.FileOrFolder || payload is DragPayload.MultipleFiles)) {
                 val destNode = files.firstOrNull { it.path == hoveredExplorerPath && it.isDirectory }
-                if (destNode != null && destNode.path != payload.item.path) {
+                val containsDest = when (payload) {
+                    is DragPayload.FileOrFolder -> payload.item.path == destNode?.path
+                    is DragPayload.MultipleFiles -> payload.items.any { it.path == destNode?.path }
+                    else -> false
+                }
+                if (destNode != null && !containsDest) {
                     pendingFolderDrop = Triple(payload, destNode.path, destNode.name)
                     return@LaunchedEffect
                 }
@@ -677,34 +819,34 @@ fun DesktopShellScreen(
             if (overDesktop || targetShortcut != null) {
                 when (payload) {
                     is DragPayload.FileOrFolder -> {
-                        if (payload.fromDesktop && targetShortcut != null) {
-                            viewModel.reorderDesktopShortcuts(
-                                draggedId = "dfile_${payload.item.path}",
-                                targetId = targetShortcut.id,
-                                currentIds = desktopShortcuts.map { it.id }
-                            )
+                        val draggedId = "dfile_${payload.item.path}"
+                        if (payload.fromDesktop && targetShortcut != null && targetShortcut.id != draggedId) {
+                            viewModel.swapDesktopIconSlots(draggedId, targetShortcut.id, resolvedIconSlots)
+                        } else if (payload.fromDesktop && slotAtDrop != null) {
+                            viewModel.placeDesktopIconAtSlot(draggedId, slotAtDrop.col, slotAtDrop.row, resolvedIconSlots)
                         } else if (!payload.fromDesktop) {
                             viewModel.mouseController.queueDesktopDrop(payload, pos)
                         }
                     }
+                    is DragPayload.MultipleFiles -> {
+                        if (!payload.fromDesktop) {
+                            viewModel.mouseController.queueDesktopDrop(payload, pos)
+                        }
+                    }
                     is DragPayload.PinnedFileShortcut -> {
-                        if (targetShortcut != null) {
-                            viewModel.reorderDesktopShortcuts(
-                                draggedId = payload.shortcut.id,
-                                targetId = targetShortcut.id,
-                                currentIds = desktopShortcuts.map { it.id }
-                            )
+                        if (targetShortcut != null && targetShortcut.id != payload.shortcut.id) {
+                            viewModel.swapDesktopIconSlots(payload.shortcut.id, targetShortcut.id, resolvedIconSlots)
+                        } else if (slotAtDrop != null) {
+                            viewModel.placeDesktopIconAtSlot(payload.shortcut.id, slotAtDrop.col, slotAtDrop.row, resolvedIconSlots)
                         }
                     }
                     is DragPayload.InstalledApp -> viewModel.pinPackageToDesktop(payload.packageName)
                     is DragPayload.BuiltInApp -> viewModel.openAppWindow(payload.appType)
                     is DragPayload.DesktopIconReorder -> {
                         if (targetShortcut != null && targetShortcut.id != payload.shortcutId) {
-                            viewModel.reorderDesktopShortcuts(
-                                draggedId = payload.shortcutId,
-                                targetId = targetShortcut.id,
-                                currentIds = desktopShortcuts.map { it.id }
-                            )
+                            viewModel.swapDesktopIconSlots(payload.shortcutId, targetShortcut.id, resolvedIconSlots)
+                        } else if (slotAtDrop != null) {
+                            viewModel.placeDesktopIconAtSlot(payload.shortcutId, slotAtDrop.col, slotAtDrop.row, resolvedIconSlots)
                         }
                     }
                 }
@@ -712,7 +854,11 @@ fun DesktopShellScreen(
         }
     }
 
-    DeskDroidTheme(accentPreset = preferences.accentPreset) {
+    DeskDroidTheme(
+        isDarkTheme = preferences.isDarkTheme,
+        accentPreset = preferences.accentPreset
+    ) {
+        val pal = LocalWin11Palette.current
         CompositionLocalProvider(
             LocalOsOverlayHost provides osOverlayHost,
             LocalOsMouseController provides viewModel.mouseController,
@@ -731,6 +877,74 @@ fun DesktopShellScreen(
                         size.height.toFloat()
                     )
                 }
+                .onPreviewKeyEvent { ev ->
+                    if (sessionPhase != DesktopSessionPhase.DESKTOP || ev.type != KeyEventType.KeyDown) {
+                        return@onPreviewKeyEvent false
+                    }
+                    when {
+                        ev.isAltPressed && ev.key == Key.Tab -> {
+                            viewModel.openOrCycleAltTab(reverse = ev.isShiftPressed)
+                            true
+                        }
+                        isAltTabOpen && ev.key == Key.Enter -> {
+                            viewModel.commitAltTabSelection()
+                            true
+                        }
+                        ev.key == Key.Escape -> {
+                            when {
+                                isAltTabOpen -> viewModel.dismissAltTab()
+                                showDesktopContextMenu -> showDesktopContextMenu = false
+                                isRunDialogOpen -> viewModel.dismissRunDialog()
+                                else -> viewModel.closeOverlays()
+                            }
+                            true
+                        }
+                        ev.key == Key.F5 -> {
+                            viewModel.refreshDesktopFiles()
+                            viewModel.refreshSystemState()
+                            viewModel.loadDirectory(currentDir)
+                            viewModel.refreshRecycleBin()
+                            true
+                        }
+                        ev.isCtrlPressed && ev.key == Key.R -> {
+                            viewModel.openRunDialog()
+                            true
+                        }
+                        ev.isCtrlPressed && ev.key == Key.C && selectedShortcutIds.isNotEmpty() -> {
+                            val paths = desktopShortcuts
+                                .filter { it.id in selectedShortcutIds && it.filePath != null }
+                                .mapNotNull { it.filePath }
+                            if (paths.isNotEmpty()) {
+                                viewModel.copyPathsToClipboard(paths)
+                                true
+                            } else false
+                        }
+                        ev.isCtrlPressed && ev.key == Key.X && selectedShortcutIds.isNotEmpty() -> {
+                            val paths = desktopShortcuts
+                                .filter { it.id in selectedShortcutIds && it.filePath != null }
+                                .mapNotNull { it.filePath }
+                            if (paths.isNotEmpty()) {
+                                viewModel.cutPathsToClipboard(paths)
+                                true
+                            } else false
+                        }
+                        ev.isCtrlPressed && ev.key == Key.V && (clipboardPath != null || clipboardFilePaths.isNotEmpty()) && sortedWindows.none { !it.isMinimized } -> {
+                            viewModel.pasteClipboardToDesktop()
+                            true
+                        }
+                        ev.key == Key.Delete && selectedShortcutIds.isNotEmpty() && sortedWindows.none { !it.isMinimized } -> {
+                            val paths = desktopShortcuts
+                                .filter { it.id in selectedShortcutIds && it.isRealDesktopFile && it.filePath != null }
+                                .mapNotNull { it.filePath }
+                            if (paths.isNotEmpty()) {
+                                viewModel.deletePathsToRecycleBin(paths)
+                                selectedShortcutIds = emptySet()
+                                true
+                            } else false
+                        }
+                        else -> false
+                    }
+                }
         ) {
         when (sessionPhase) {
             DesktopSessionPhase.BOOTING -> {
@@ -742,19 +956,14 @@ fun DesktopShellScreen(
                     permissions = permissions,
                     telemetry = telemetry,
                     requireMandatoryLockGate = preferences.requireMandatoryLockGate,
-                    hasAutoPrompted = hasAutoPromptedStartupPerms,
-                    onAutoPromptRuntimePermissions = {
-                        viewModel.markStartupPermissionsPrompted()
-                        requestAllRuntimePermissions()
-                    },
-                    onGrantAllRuntime = { requestAllRuntimePermissions() },
                     onActionPermission = { handlePermissionAction(it) },
                     onRequestDefaultLauncher = { requestDefaultLauncherAction() },
                     onOpenHomeSettingsFallback = { openHomeSettingsFallbackAction() },
                     onActivateScreenPinning = { activateScreenPinningAction() },
                     onOpenPinningSecuritySettings = { openPinningSecuritySettingsAction() },
                     onRefreshStatus = { viewModel.refreshSystemState() },
-                    onFinishSetup = { viewModel.proceedFromOobe() },
+                    onSkipSetup = { viewModel.skipStorageOobe() },
+                    onFinishSetup = { viewModel.completeStorageOobe() },
                     onShutdownClick = { viewModel.openShutdownPrompt() }
                 )
             }
@@ -862,234 +1071,281 @@ fun DesktopShellScreen(
                         val wsHeightDp = maxHeight.value
                         viewModel.updateWorkspaceViewportDp(wsWidthDp, wsHeightDp)
 
-                        // Left-Aligned Vertical Borderless Windows 11 Desktop Icon Columns
-                        val cellDp = preferences.iconSize.cellDp
-                        val iconBoxDp = preferences.iconSize.iconDp
-                        val rowsPerColumn = ((wsHeightDp - 24f) / (cellDp + 10f)).toInt().coerceAtLeast(3)
-                        val columns = remember(desktopShortcuts, rowsPerColumn) {
-                            desktopShortcuts.chunked(rowsPerColumn)
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        // Free 2D Windows 11 Desktop Icon Grid
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .windowInsetsPadding(WindowInsets.statusBars)
-                                .horizontalScroll(rememberScrollState())
-                                .padding(10.dp)
                         ) {
-                            columns.forEach { colShortcuts ->
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    colShortcuts.forEach { shortcut ->
-                                        val pinnedApp = shortcut.packageName?.let { pkg ->
-                                            installedApps.firstOrNull { it.packageName == pkg }
-                                        }
-                                        val isSelected = shortcut.id in selectedShortcutIds
-                                        val isHovered = viewModel.mouseController.hoveredShortcutId == shortcut.id
-                                        val isDropTarget = viewModel.mouseController.hoveredDropFolderId == shortcut.id
-                                        var shortcutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                            hoveredDesktopGridSlot?.let { slot ->
+                                Box(
+                                    modifier = Modifier
+                                        .offset(
+                                            x = (slot.col * (cellDp + 8) + 10).dp,
+                                            y = (slot.row * (cellDp + 10) + 10).dp
+                                        )
+                                        .width(cellDp.dp)
+                                        .height((cellDp + 4).dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(pal.accent.copy(alpha = 0.16f))
+                                        .border(1.5.dp, pal.accent.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
+                                )
+                            }
 
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            modifier = Modifier
-                                                .width(cellDp.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                                .background(
-                                                    when {
-                                                        isDropTarget -> EmeraldSuccess.copy(alpha = 0.28f)
-                                                        isSelected -> CyanAccent.copy(alpha = 0.26f)
-                                                        isHovered -> Color.White.copy(alpha = 0.14f)
-                                                        else -> Color.Transparent
-                                                    }
+                            desktopShortcuts.forEach { shortcut ->
+                                val slot = resolvedIconSlots[shortcut.id] ?: DesktopGridSlot(0, 0)
+                                val pinnedApp = shortcut.packageName?.let { pkg ->
+                                    installedApps.firstOrNull { it.packageName == pkg }
+                                }
+                                val isSelected = shortcut.id in selectedShortcutIds
+                                val isHovered = viewModel.mouseController.hoveredShortcutId == shortcut.id
+                                val isDropTarget = viewModel.mouseController.hoveredDropFolderId == shortcut.id
+                                var shortcutCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .offset(
+                                            x = (slot.col * (cellDp + 8) + 10).dp,
+                                            y = (slot.row * (cellDp + 10) + 10).dp
+                                        )
+                                        .width(cellDp.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(
+                                            when {
+                                                isDropTarget -> EmeraldSuccess.copy(alpha = 0.28f)
+                                                isSelected -> pal.accent.copy(alpha = 0.28f)
+                                                isHovered -> Color.White.copy(alpha = 0.16f)
+                                                else -> Color.Transparent
+                                            }
+                                        )
+                                        .border(
+                                            width = if (isSelected || isHovered || isDropTarget) 1.dp else 0.dp,
+                                            color = when {
+                                                isDropTarget -> EmeraldSuccess
+                                                isSelected -> pal.accent.copy(alpha = 0.85f)
+                                                isHovered -> pal.accent.copy(alpha = 0.48f)
+                                                else -> Color.Transparent
+                                            },
+                                            shape = RoundedCornerShape(4.dp)
+                                        )
+                                        .onGloballyPositioned { coords ->
+                                            shortcutCoords = coords
+                                            val bounds = coords.boundsInRoot()
+                                            shortcutBoundsMap = shortcutBoundsMap + (shortcut.id to bounds)
+                                            viewModel.mouseController.registerShortcutRegion(
+                                                rect = bounds,
+                                                item = RightClickTarget.DesktopShortcutItem(
+                                                    id = shortcut.id,
+                                                    label = shortcut.label,
+                                                    appType = shortcut.appType,
+                                                    packageName = shortcut.packageName,
+                                                    filePath = shortcut.filePath,
+                                                    isDirectory = shortcut.isDirectory,
+                                                    isRealDesktopFile = shortcut.isRealDesktopFile,
+                                                    isPinnedFileShortcut = shortcut.isPinnedFileShortcut
                                                 )
-                                                .border(
-                                                    width = if (isSelected || isHovered || isDropTarget) 1.dp else 0.dp,
-                                                    color = when {
-                                                        isDropTarget -> EmeraldSuccess
-                                                        isSelected -> CyanAccent.copy(alpha = 0.80f)
-                                                        isHovered -> CyanAccent.copy(alpha = 0.42f)
-                                                        else -> Color.Transparent
-                                                    },
-                                                    shape = RoundedCornerShape(4.dp)
-                                                )
-                                                .onGloballyPositioned { coords ->
-                                                    shortcutCoords = coords
-                                                    val bounds = coords.boundsInRoot()
-                                                    shortcutBoundsMap = shortcutBoundsMap + (shortcut.id to bounds)
-                                                    viewModel.mouseController.registerShortcutRegion(
-                                                        rect = bounds,
-                                                        item = RightClickTarget.DesktopShortcutItem(
-                                                            id = shortcut.id,
-                                                            label = shortcut.label,
-                                                            appType = shortcut.appType,
-                                                            packageName = shortcut.packageName,
-                                                            filePath = shortcut.filePath,
-                                                            isDirectory = shortcut.isDirectory,
-                                                            isRealDesktopFile = shortcut.isRealDesktopFile,
-                                                            isPinnedFileShortcut = shortcut.isPinnedFileShortcut
-                                                        )
-                                                    )
-                                                }
-                                                .pointerInput(shortcut.id, shortcut.filePath) {
-                                                    awaitEachGesture {
-                                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                                        val isMouseDrag = viewModel.mouseController.isLeftButtonHeld ||
-                                                            viewModel.mouseController.isDragActive
-                                                        var totalDx = 0f
-                                                        var totalDy = 0f
-                                                        var startedFinger = false
-                                                        var startedAny = false
-                                                        try {
-                                                            while (true) {
-                                                                val ev = awaitPointerEvent()
-                                                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
-                                                                if (ch == null || !ch.pressed) break
-                                                                val d = ch.positionChange()
-                                                                totalDx += d.x
-                                                                totalDy += d.y
-                                                                val dist = hypot(totalDx.toDouble(), totalDy.toDouble()).toFloat()
-                                                                if (!startedAny && viewModel.mouseController.activeDragPayload == null) {
-                                                                    if ((isMouseDrag && dist > 8f) || (!isMouseDrag && dist > 22f)) {
-                                                                        startedAny = true
-                                                                        if (!isMouseDrag) startedFinger = true
-                                                                        val payload = when {
-                                                                            shortcut.isRealDesktopFile && shortcut.filePath != null -> {
-                                                                                val f = File(shortcut.filePath)
-                                                                                DragPayload.FileOrFolder(
-                                                                                    item = FileItemNode(
-                                                                                        name = f.name,
-                                                                                        path = f.absolutePath,
-                                                                                        isDirectory = shortcut.isDirectory,
-                                                                                        sizeBytes = if (shortcut.isDirectory) 0L else f.length(),
-                                                                                        lastModified = f.lastModified(),
-                                                                                        extension = f.extension.lowercase(),
-                                                                                        category = shortcut.category
-                                                                                    ),
-                                                                                    fromDesktop = true
-                                                                                )
-                                                                            }
-                                                                            shortcut.isPinnedFileShortcut && shortcut.filePath != null -> {
-                                                                                val foundPin = preferences.pinnedDesktopFiles.firstOrNull { it.id == shortcut.id }
-                                                                                if (foundPin != null) {
-                                                                                    DragPayload.PinnedFileShortcut(foundPin)
-                                                                                } else {
-                                                                                    DragPayload.DesktopIconReorder(shortcut.id, shortcut.label)
-                                                                                }
-                                                                            }
-                                                                            else -> DragPayload.DesktopIconReorder(shortcut.id, shortcut.label)
+                                            )
+                                        }
+                                        .pointerInput(shortcut.id, shortcut.filePath, selectedShortcutIds) {
+                                            awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                val isMouseDrag = viewModel.mouseController.isLeftButtonHeld ||
+                                                    viewModel.mouseController.isDragActive
+                                                var totalDx = 0f
+                                                var totalDy = 0f
+                                                var startedFinger = false
+                                                var startedAny = false
+                                                try {
+                                                    while (true) {
+                                                        val ev = awaitPointerEvent()
+                                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: ev.changes.firstOrNull()
+                                                        if (ch == null || !ch.pressed) break
+                                                        val d = ch.positionChange()
+                                                        totalDx += d.x
+                                                        totalDy += d.y
+                                                        val dist = hypot(totalDx.toDouble(), totalDy.toDouble()).toFloat()
+                                                        if (!startedAny && viewModel.mouseController.activeDragPayload == null) {
+                                                            if ((isMouseDrag && dist > 8f) || (!isMouseDrag && dist > 22f)) {
+                                                                startedAny = true
+                                                                if (!isMouseDrag) startedFinger = true
+                                                                val selectedRealNodes = if (shortcut.id in selectedShortcutIds && selectedShortcutIds.size > 1) {
+                                                                    desktopShortcuts
+                                                                        .filter { it.id in selectedShortcutIds && it.isRealDesktopFile && it.filePath != null }
+                                                                        .mapNotNull { ds ->
+                                                                            val f = File(ds.filePath!!)
+                                                                            FileItemNode(
+                                                                                name = f.name,
+                                                                                path = f.absolutePath,
+                                                                                isDirectory = ds.isDirectory,
+                                                                                sizeBytes = if (ds.isDirectory) 0L else f.length(),
+                                                                                lastModified = f.lastModified(),
+                                                                                extension = f.extension.lowercase(),
+                                                                                category = ds.category
+                                                                            )
                                                                         }
-                                                                        viewModel.mouseController.startPayloadDrag(payload)
-                                                                        if (startedFinger) {
-                                                                            shortcutCoords?.let { c ->
-                                                                                viewModel.mouseController.updateFingerDragPosition(c.localToRoot(ch.position))
-                                                                            }
-                                                                        }
-                                                                        ch.consume()
+                                                                } else emptyList()
+
+                                                                val payload = when {
+                                                                    selectedRealNodes.size > 1 -> DragPayload.MultipleFiles(selectedRealNodes, fromDesktop = true)
+                                                                    shortcut.isRealDesktopFile && shortcut.filePath != null -> {
+                                                                        val f = File(shortcut.filePath)
+                                                                        DragPayload.FileOrFolder(
+                                                                            item = FileItemNode(
+                                                                                name = f.name,
+                                                                                path = f.absolutePath,
+                                                                                isDirectory = shortcut.isDirectory,
+                                                                                sizeBytes = if (shortcut.isDirectory) 0L else f.length(),
+                                                                                lastModified = f.lastModified(),
+                                                                                extension = f.extension.lowercase(),
+                                                                                category = shortcut.category
+                                                                            ),
+                                                                            fromDesktop = true
+                                                                        )
                                                                     }
-                                                                } else if (startedFinger && d != Offset.Zero) {
+                                                                    shortcut.isPinnedFileShortcut && shortcut.filePath != null -> {
+                                                                        val foundPin = preferences.pinnedDesktopFiles.firstOrNull { it.id == shortcut.id }
+                                                                        if (foundPin != null) {
+                                                                            DragPayload.PinnedFileShortcut(foundPin)
+                                                                        } else {
+                                                                            DragPayload.DesktopIconReorder(shortcut.id, shortcut.label)
+                                                                        }
+                                                                    }
+                                                                    else -> DragPayload.DesktopIconReorder(shortcut.id, shortcut.label)
+                                                                }
+                                                                viewModel.mouseController.startPayloadDrag(payload)
+                                                                if (startedFinger) {
                                                                     shortcutCoords?.let { c ->
                                                                         viewModel.mouseController.updateFingerDragPosition(c.localToRoot(ch.position))
                                                                     }
-                                                                    ch.consume()
                                                                 }
+                                                                ch.consume()
                                                             }
-                                                        } finally {
-                                                            if (startedFinger) {
-                                                                viewModel.mouseController.endFingerDragHold()
+                                                        } else if (startedFinger && d != Offset.Zero) {
+                                                            shortcutCoords?.let { c ->
+                                                                viewModel.mouseController.updateFingerDragPosition(c.localToRoot(ch.position))
                                                             }
+                                                            ch.consume()
                                                         }
                                                     }
-                                                }
-                                                .clickable {
-                                                    viewModel.closeOverlays()
-                                                    val now = System.currentTimeMillis()
-                                                    val isDoubleClick = lastShortcutTapId == shortcut.id && (now - lastShortcutTapMs) <= 460L
-                                                    selectedShortcutIds = setOf(shortcut.id)
-                                                    if (isDoubleClick) {
-                                                        lastShortcutTapMs = 0L
-                                                        when {
-                                                            shortcut.isShutdown -> viewModel.openShutdownPrompt()
-                                                            shortcut.filePath != null -> viewModel.openDesktopFileOrFolder(shortcut.filePath)
-                                                            shortcut.appType != null -> {
-                                                                if (shortcut.appType == DesktopAppType.GALLERY) {
-                                                                    viewModel.refreshGalleryMedia()
-                                                                } else if (shortcut.appType == DesktopAppType.CLIPBOARD) {
-                                                                    viewModel.syncSystemClipboard()
-                                                                }
-                                                                viewModel.openAppWindow(shortcut.appType)
-                                                            }
-                                                            shortcut.packageName != null -> viewModel.launchInstalledOrInsideApp(shortcut.packageName, activity)
-                                                        }
-                                                    } else {
-                                                        lastShortcutTapId = shortcut.id
-                                                        lastShortcutTapMs = now
+                                                } finally {
+                                                    if (startedFinger) {
+                                                        viewModel.mouseController.endFingerDragHold()
                                                     }
                                                 }
-                                                .padding(vertical = 4.dp, horizontal = 3.dp)
-                                                .testTag("desktop_icon_${shortcut.id}")
-                                        ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier.size(iconBoxDp.dp)
-                                            ) {
+                                            }
+                                        }
+                                        .clickable {
+                                            viewModel.closeOverlays()
+                                            val now = System.currentTimeMillis()
+                                            val isDoubleClick = lastShortcutTapId == shortcut.id && (now - lastShortcutTapMs) <= 460L
+                                            selectedShortcutIds = setOf(shortcut.id)
+                                            if (isDoubleClick) {
+                                                lastShortcutTapMs = 0L
                                                 when {
-                                                    shortcut.isShutdown -> Icon(
-                                                        imageVector = Icons.Rounded.PowerSettingsNew,
-                                                        contentDescription = shortcut.label,
-                                                        tint = ShutdownRed,
-                                                        modifier = Modifier.size((iconBoxDp * 0.72f).dp)
-                                                    )
-                                                    shortcut.filePath != null -> {
-                                                        val (fIcon, fTint) = desktopFileIconAndTint(shortcut.category, shortcut.isDirectory)
-                                                        Icon(
-                                                            imageVector = fIcon,
-                                                            contentDescription = shortcut.label,
-                                                            tint = fTint,
-                                                            modifier = Modifier.size((iconBoxDp * 0.74f).dp)
-                                                        )
-                                                        if (shortcut.isPinnedFileShortcut) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.PushPin,
-                                                                contentDescription = "Shortcut",
-                                                                tint = CyanAccent,
-                                                                modifier = Modifier
-                                                                    .align(Alignment.BottomEnd)
-                                                                    .size(12.dp)
-                                                            )
+                                                    shortcut.isShutdown -> viewModel.openShutdownPrompt()
+                                                    shortcut.filePath != null -> viewModel.openDesktopFileOrFolder(shortcut.filePath)
+                                                    shortcut.appType != null -> {
+                                                        if (shortcut.appType == DesktopAppType.GALLERY) {
+                                                            viewModel.refreshGalleryMedia()
+                                                        } else if (shortcut.appType == DesktopAppType.CLIPBOARD) {
+                                                            viewModel.syncSystemClipboard()
                                                         }
+                                                        viewModel.openAppWindow(shortcut.appType)
                                                     }
-                                                    shortcut.appType != null -> Icon(
-                                                        imageVector = appIconForType(shortcut.appType),
-                                                        contentDescription = shortcut.label,
-                                                        tint = appColorForType(shortcut.appType),
-                                                        modifier = Modifier.size((iconBoxDp * 0.74f).dp)
-                                                    )
-                                                    else -> DrawableAppIcon(
-                                                        drawable = pinnedApp?.icon,
-                                                        contentDescription = shortcut.label,
-                                                        modifier = Modifier.size((iconBoxDp * 0.76f).dp)
+                                                    shortcut.packageName != null -> viewModel.launchInstalledOrInsideApp(shortcut.packageName, activity)
+                                                }
+                                            } else {
+                                                lastShortcutTapId = shortcut.id
+                                                lastShortcutTapMs = now
+                                            }
+                                        }
+                                        .padding(vertical = 4.dp, horizontal = 3.dp)
+                                        .testTag("desktop_icon_${shortcut.id}")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.size(iconBoxDp.dp)
+                                    ) {
+                                        when {
+                                            shortcut.isShutdown -> Icon(
+                                                imageVector = Icons.Rounded.PowerSettingsNew,
+                                                contentDescription = shortcut.label,
+                                                tint = ShutdownRed,
+                                                modifier = Modifier.size((iconBoxDp * 0.72f).dp)
+                                            )
+                                            shortcut.filePath != null -> {
+                                                val (fIcon, fTint) = desktopFileIconAndTint(shortcut.category, shortcut.isDirectory)
+                                                Icon(
+                                                    imageVector = fIcon,
+                                                    contentDescription = shortcut.label,
+                                                    tint = fTint,
+                                                    modifier = Modifier.size((iconBoxDp * 0.74f).dp)
+                                                )
+                                                if (shortcut.isPinnedFileShortcut) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PushPin,
+                                                        contentDescription = "Shortcut",
+                                                        tint = CyanAccent,
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomEnd)
+                                                            .size(12.dp)
                                                     )
                                                 }
                                             }
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Text(
-                                                text = shortcut.label,
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 10.sp,
-                                                    shadow = Shadow(
-                                                        color = Color(0xE0000000),
-                                                        offset = Offset(1f, 1.5f),
-                                                        blurRadius = 4f
-                                                    )
-                                                ),
-                                                color = IceWhite,
-                                                maxLines = 2,
-                                                lineHeight = 12.sp,
-                                                textAlign = TextAlign.Center,
-                                                overflow = TextOverflow.Ellipsis
+                                            shortcut.appType != null -> Icon(
+                                                imageVector = appIconForType(shortcut.appType),
+                                                contentDescription = shortcut.label,
+                                                tint = appColorForType(shortcut.appType),
+                                                modifier = Modifier.size((iconBoxDp * 0.74f).dp)
+                                            )
+                                            else -> DrawableAppIcon(
+                                                drawable = pinnedApp?.icon,
+                                                contentDescription = shortcut.label,
+                                                modifier = Modifier.size((iconBoxDp * 0.76f).dp)
                                             )
                                         }
                                     }
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = shortcut.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            shadow = Shadow(
+                                                color = Color(0xE0000000),
+                                                offset = Offset(1f, 1.5f),
+                                                blurRadius = 4f
+                                            )
+                                        ),
+                                        color = IceWhite,
+                                        maxLines = 2,
+                                        lineHeight = 12.sp,
+                                        textAlign = TextAlign.Center,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        // Pinned Sticky Notes pinned onto the Desktop Canvas
+                        val pinnedStickyNotes = remember(preferences.stickyNotes) {
+                            preferences.stickyNotes.filter { it.isPinnedToDesktop }
+                        }
+                        if (pinnedStickyNotes.isNotEmpty()) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .windowInsetsPadding(WindowInsets.statusBars)
+                                    .padding(top = 18.dp, end = 14.dp)
+                            ) {
+                                pinnedStickyNotes.take(4).forEach { note ->
+                                    DesktopPinnedStickyNoteCard(
+                                        note = note,
+                                        onUpdateNote = { viewModel.updateStickyNote(it) },
+                                        onUnpin = { viewModel.togglePinStickyNote(note.id) },
+                                        onDelete = { viewModel.deleteStickyNote(note.id) }
+                                    )
                                 }
                             }
                         }
@@ -1145,7 +1401,10 @@ fun DesktopShellScreen(
                                     onSnapMode = { viewModel.setWindowSnapMode(win.id, it) },
                                     onClose = { viewModel.closeWindow(win.id) },
                                     onMove = { dx, dy -> viewModel.moveWindow(win.id, dx, dy) },
-                                    onResize = { dw, dh -> viewModel.resizeWindow(win.id, dw, dh) }
+                                    onResize = { dw, dh -> viewModel.resizeWindow(win.id, dw, dh) },
+                                    onResizeEdge = { dx, dy, dw, dh ->
+                                        viewModel.resizeWindowWithOffset(win.id, dx, dy, dw, dh)
+                                    }
                                 ) {
                                     when (win.appType) {
                                         DesktopAppType.FILE_EXPLORER -> FileExplorerWindow(
@@ -1185,7 +1444,17 @@ fun DesktopShellScreen(
                                             onRequestStoragePermission = {
                                                 launchSettingsSafely(SystemLockController.openAllFilesAccessIntents(context))
                                             },
-                                            onClearStatus = { viewModel.clearFileStatusMessage() }
+                                            onClearStatus = { viewModel.clearFileStatusMessage() },
+                                            clipboardCount = clipboardFilePaths.size,
+                                            onCopyItems = { nodes -> viewModel.copyPathsToClipboard(nodes.map { it.path }) },
+                                            onCutItems = { nodes -> viewModel.cutPathsToClipboard(nodes.map { it.path }) },
+                                            onDeleteItems = { nodes -> viewModel.deletePathsToRecycleBin(nodes.map { it.path }) },
+                                            onCompressItemsZip = { nodes -> viewModel.compressPathsToZip(nodes.map { it.path }) },
+                                            onCopyItemsToDesktop = { nodes -> viewModel.copyPathsToDesktop(nodes.map { it.path }) },
+                                            onMoveItemsToDesktop = { nodes -> viewModel.movePathsToDesktop(nodes.map { it.path }) },
+                                            onCreateDesktopShortcuts = { nodes -> viewModel.pinPathsToDesktop(nodes) },
+                                            onOpenInCodeEditor = { node -> viewModel.openFileInCodeEditor(node.path) },
+                                            onOpenFolderInTerminal = { dirPath -> viewModel.openFolderInTerminal(dirPath) }
                                         )
                                         DesktopAppType.RECYCLE_BIN -> RecycleBinWindow(
                                             entries = recycleEntries,
@@ -1248,7 +1517,34 @@ fun DesktopShellScreen(
                                             currentFilePath = notepadPath,
                                             onTextChange = { viewModel.updateNotepadText(it) },
                                             onNewNote = { viewModel.createNewNote() },
-                                            onSave = { viewModel.saveCurrentNote(it) }
+                                            onSave = { viewModel.saveCurrentNote(it) },
+                                            tabs = notepadTabs,
+                                            activeTabId = activeNotepadTabId,
+                                            onSelectTab = { viewModel.selectNotepadTab(it) },
+                                            onAddTab = { viewModel.addNotepadTab() },
+                                            onCloseTab = { viewModel.closeNotepadTab(it) }
+                                        )
+                                        DesktopAppType.CODE_EDITOR -> DeskCodeEditorWindow(
+                                            workspaceRoot = codeWorkspaceRoot,
+                                            workspaceFiles = codeWorkspaceFiles,
+                                            tabs = codeEditorTabs,
+                                            activeTabId = activeCodeTabId,
+                                            onSelectWorkspaceRoot = { viewModel.refreshCodeWorkspaceTree(it) },
+                                            onRefreshTree = { viewModel.refreshCodeWorkspaceTree() },
+                                            onOpenFile = { viewModel.openFileInCodeEditor(it) },
+                                            onSelectTab = { viewModel.selectCodeTab(it) },
+                                            onAddTab = { viewModel.addNewCodeTab(it) },
+                                            onCloseTab = { viewModel.closeCodeTab(it) },
+                                            onUpdateTabContent = { id, content -> viewModel.updateCodeTabContent(id, content) },
+                                            onSaveTab = { id, name -> viewModel.saveCodeTab(id, name) },
+                                            onRunInTerminal = { viewModel.runCodeTabInTerminal(it) }
+                                        )
+                                        DesktopAppType.STICKY_NOTES -> StickyNotesWindow(
+                                            notes = preferences.stickyNotes,
+                                            onAddNote = { title, content, color -> viewModel.addStickyNote(title, content, color) },
+                                            onUpdateNote = { viewModel.updateStickyNote(it) },
+                                            onDeleteNote = { viewModel.deleteStickyNote(it) },
+                                            onTogglePin = { viewModel.togglePinStickyNote(it) }
                                         )
                                         DesktopAppType.SYSTEM_MONITOR -> SystemMonitorWindow(
                                             telemetry = telemetry,
@@ -1263,7 +1559,9 @@ fun DesktopShellScreen(
                                             onRefresh = { viewModel.refreshSystemState() }
                                         )
                                         DesktopAppType.MEDIA_VIEWER -> MediaViewerWindow(
-                                            filePath = win.payload
+                                            filePath = win.payload,
+                                            folderFiles = files,
+                                            onSelectMediaPath = { p -> viewModel.openDesktopFileOrFolder(p) }
                                         )
                                         DesktopAppType.GALLERY -> GalleryMediaWindow(
                                             mediaItems = galleryMedia,
@@ -1276,9 +1574,23 @@ fun DesktopShellScreen(
                                         )
                                         DesktopAppType.CLOCK -> ClockWindow(
                                             alarms = preferences.clockAlarms,
-                                            onAddAlarm = { h, m, lbl -> viewModel.addClockAlarm(h, m, lbl) },
+                                            onAddAlarm = { h, m, lbl ->
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                    runWithJitPermission(Manifest.permission.POST_NOTIFICATIONS) {
+                                                        viewModel.addClockAlarm(h, m, lbl)
+                                                    }
+                                                } else {
+                                                    viewModel.addClockAlarm(h, m, lbl)
+                                                }
+                                            },
                                             onToggleAlarm = { viewModel.toggleClockAlarm(it) },
-                                            onDeleteAlarm = { viewModel.deleteClockAlarm(it) }
+                                            onDeleteAlarm = { viewModel.deleteClockAlarm(it) },
+                                            focusTasks = preferences.focusTasks,
+                                            focusCompletedToday = preferences.focusCompletedToday,
+                                            onAddFocusTask = { viewModel.addFocusTask(it) },
+                                            onToggleFocusTask = { viewModel.toggleFocusTask(it) },
+                                            onDeleteFocusTask = { viewModel.deleteFocusTask(it) },
+                                            onFocusSessionCompleted = { viewModel.recordFocusSessionCompleted() }
                                         )
                                         DesktopAppType.CALENDAR -> CalendarWindow(
                                             events = preferences.calendarEvents,
@@ -1326,6 +1638,7 @@ fun DesktopShellScreen(
                                             requestedTab = requestedSettingsTab,
                                             onConsumeRequestedTab = { viewModel.consumeRequestedSettingsTab() },
                                             onWallpaperChange = { viewModel.setWallpaperVariant(it) },
+                                            onDarkThemeChange = { viewModel.setIsDarkTheme(it) },
                                             onAccentPresetChange = { viewModel.setAccentPreset(it) },
                                             onOrientationChange = { viewModel.setOrientationPreference(it) },
                                             onNightLightChange = { viewModel.setNightLightEnabled(it) },
@@ -1361,8 +1674,20 @@ fun DesktopShellScreen(
                                             onSetPerAppLaunchOverride = { pkg, pref ->
                                                 viewModel.setPerAppLaunchOverride(pkg, pref)
                                             },
-                                            onOpenWifiSettings = { viewModel.openSystemWifiPanel(activity) },
-                                            onOpenBluetoothSettings = { viewModel.openSystemBluetoothSettings(activity) },
+                                            onOpenWifiSettings = {
+                                                runWithJitPermission(Manifest.permission.ACCESS_FINE_LOCATION) {
+                                                    viewModel.openSystemWifiPanel(activity)
+                                                }
+                                            },
+                                            onOpenBluetoothSettings = {
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                                    runWithJitPermission(Manifest.permission.BLUETOOTH_CONNECT) {
+                                                        viewModel.openSystemBluetoothSettings(activity)
+                                                    }
+                                                } else {
+                                                    viewModel.openSystemBluetoothSettings(activity)
+                                                }
+                                            },
                                             onOpenNotificationListenerSettings = {
                                                 launchSettingsSafely(SystemLockController.openNotificationListenerSettingsIntents())
                                             },
@@ -1400,6 +1725,26 @@ fun DesktopShellScreen(
                                         )
                                     }
                                 }
+                            }
+
+                            // Cross-Boundary File Explorer -> Desktop Drop Hot-Zone Banner
+                            val showDropHotZone = activeDragPayload != null && sortedWindows.any { !it.isMinimized }
+                            DisposableEffect(showDropHotZone) {
+                                onDispose {
+                                    viewModel.mouseController.desktopDropHotZoneBounds = Rect.Zero
+                                }
+                            }
+                            if (showDropHotZone) {
+                                DesktopDropHotZoneBanner(
+                                    visible = true,
+                                    isHovered = viewModel.mouseController.isOverDesktopDropHotZone,
+                                    payloadLabel = activeDragPayload?.label.orEmpty(),
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .onGloballyPositioned { coords ->
+                                            viewModel.mouseController.desktopDropHotZoneBounds = coords.boundsInRoot()
+                                        }
+                                )
                             }
 
                             // Cursor-Anchored Windows 11 Desktop Right-Click Context Menu (In-Window Overlay Portal)
@@ -1512,9 +1857,41 @@ fun DesktopShellScreen(
                                             )
                                         }
                                         if (isMultiSelected) {
+                                            val selectedAnyPaths = desktopShortcuts
+                                                .filter { it.id in selectedShortcutIds && it.filePath != null }
+                                                .mapNotNull { it.filePath }
                                             val selectedDeletablePaths = desktopShortcuts
                                                 .filter { it.id in selectedShortcutIds && it.isRealDesktopFile && it.filePath != null }
                                                 .mapNotNull { it.filePath }
+                                            if (selectedAnyPaths.isNotEmpty()) {
+                                                HorizontalDivider(color = GlassBorder)
+                                                OsMenuItem(
+                                                    text = { Text("Copy ${selectedAnyPaths.size} Selected") },
+                                                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = CyanAccent) },
+                                                    trailingContent = { Win11ShortcutHintText("Ctrl+C") },
+                                                    onClick = {
+                                                        showDesktopContextMenu = false
+                                                        viewModel.copyPathsToClipboard(selectedAnyPaths)
+                                                    }
+                                                )
+                                                OsMenuItem(
+                                                    text = { Text("Cut ${selectedAnyPaths.size} Selected") },
+                                                    leadingIcon = { Icon(Icons.Rounded.ContentCut, contentDescription = null) },
+                                                    trailingContent = { Win11ShortcutHintText("Ctrl+X") },
+                                                    onClick = {
+                                                        showDesktopContextMenu = false
+                                                        viewModel.cutPathsToClipboard(selectedAnyPaths)
+                                                    }
+                                                )
+                                                OsMenuItem(
+                                                    text = { Text("Compress ${selectedAnyPaths.size} to ZIP") },
+                                                    leadingIcon = { Icon(Icons.Rounded.FolderZip, contentDescription = null, tint = IndigoAccent) },
+                                                    onClick = {
+                                                        showDesktopContextMenu = false
+                                                        viewModel.compressPathsToZip(selectedAnyPaths)
+                                                    }
+                                                )
+                                            }
                                             if (selectedDeletablePaths.isNotEmpty()) {
                                                 OsMenuItem(
                                                     text = { Text("Delete ${selectedDeletablePaths.size} Selected Items", color = ShutdownRed) },
@@ -1522,7 +1899,7 @@ fun DesktopShellScreen(
                                                     trailingContent = { Win11ShortcutHintText("Del") },
                                                     onClick = {
                                                         showDesktopContextMenu = false
-                                                        selectedDeletablePaths.forEach { viewModel.deletePathToRecycleBin(it) }
+                                                        viewModel.deletePathsToRecycleBin(selectedDeletablePaths)
                                                         selectedShortcutIds = emptySet()
                                                     }
                                                 )
@@ -2087,6 +2464,33 @@ fun DesktopShellScreen(
                                                     }
                                                 )
                                             }
+                                            HorizontalDivider(color = GlassBorder)
+                                            OsMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = if (preferences.autoArrangeDesktopIcons) "✓ Auto arrange icons" else "Auto arrange icons",
+                                                        fontWeight = if (preferences.autoArrangeDesktopIcons) FontWeight.SemiBold else FontWeight.Normal
+                                                    )
+                                                },
+                                                modifier = Modifier.padding(start = 18.dp),
+                                                onClick = {
+                                                    showDesktopContextMenu = false
+                                                    viewModel.setAutoArrangeDesktopIcons(!preferences.autoArrangeDesktopIcons)
+                                                }
+                                            )
+                                            OsMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = if (preferences.alignDesktopIconsToGrid) "✓ Align icons to grid" else "Align icons to grid",
+                                                        fontWeight = if (preferences.alignDesktopIconsToGrid) FontWeight.SemiBold else FontWeight.Normal
+                                                    )
+                                                },
+                                                modifier = Modifier.padding(start = 18.dp),
+                                                onClick = {
+                                                    showDesktopContextMenu = false
+                                                    viewModel.setAlignDesktopIconsToGrid(!preferences.alignDesktopIconsToGrid)
+                                                }
+                                            )
                                         }
 
                                         OsMenuItem(
@@ -2132,9 +2536,15 @@ fun DesktopShellScreen(
                                                 viewModel.refreshRecycleBin()
                                             }
                                         )
-                                        clipboardPath?.let { clipPath ->
+                                        if (clipboardPath != null || clipboardFilePaths.isNotEmpty()) {
+                                            val clipLabel = if (clipboardFilePaths.size > 1) {
+                                                "Paste ${clipboardFilePaths.size} items"
+                                            } else {
+                                                val p = clipboardPath ?: clipboardFilePaths.first()
+                                                "Paste '${File(p).name}'"
+                                            }
                                             OsMenuItem(
-                                                text = { Text("Paste '${File(clipPath).name}'") },
+                                                text = { Text(clipLabel) },
                                                 leadingIcon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null, tint = EmeraldSuccess) },
                                                 trailingContent = { Win11ShortcutHintText("Ctrl+V") },
                                                 onClick = {
@@ -2415,6 +2825,7 @@ fun DesktopShellScreen(
                                 },
                                 onOrientationChange = { viewModel.setOrientationPreference(it) },
                                 onToggleNightLight = { viewModel.setNightLightEnabled(!preferences.nightLightEnabled) },
+                                onToggleTheme = { viewModel.setIsDarkTheme(!preferences.isDarkTheme) },
                                 onToggleTrackpad = { viewModel.toggleFloatingMouseVisible() },
                                 onToggleLockTask = {
                                     if (activity != null) {
@@ -2428,8 +2839,20 @@ fun DesktopShellScreen(
                                 },
                                 onOpenPermissionsHub = { viewModel.openAppWindow(DesktopAppType.PERMISSIONS_HUB) },
                                 onOpenSettings = { viewModel.openAppWindow(DesktopAppType.SETTINGS) },
-                                onOpenWifiSettings = { viewModel.openSystemWifiPanel(activity) },
-                                onOpenBluetoothSettings = { viewModel.openSystemBluetoothSettings(activity) },
+                                onOpenWifiSettings = {
+                                    runWithJitPermission(Manifest.permission.ACCESS_FINE_LOCATION) {
+                                        viewModel.openSystemWifiPanel(activity)
+                                    }
+                                },
+                                onOpenBluetoothSettings = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        runWithJitPermission(Manifest.permission.BLUETOOTH_CONNECT) {
+                                            viewModel.openSystemBluetoothSettings(activity)
+                                        }
+                                    } else {
+                                        viewModel.openSystemBluetoothSettings(activity)
+                                    }
+                                },
                                 onPullPhoneShade = { viewModel.pullDownPhoneNotificationShade() },
                                 onPullPhoneQuickSettings = { viewModel.pullDownPhoneQuickSettings() },
                                 modifier = Modifier.align(Alignment.BottomEnd)
@@ -2459,6 +2882,16 @@ fun DesktopShellScreen(
                                     viewModel.openAppWindow(DesktopAppType.CALENDAR)
                                 },
                                 modifier = Modifier.align(Alignment.BottomEnd)
+                            )
+
+                            // Windows 11 Alt+Tab Window Switcher HUD
+                            AltTabSwitcherOverlay(
+                                visible = isAltTabOpen,
+                                windows = desktopWindows,
+                                selectedIndex = altTabSelectedIndex,
+                                onSelectWindow = { viewModel.selectAltTabWindow(it) },
+                                onCloseWindow = { viewModel.closeWindow(it) },
+                                onDismiss = { viewModel.dismissAltTab() }
                             )
                     }
 
@@ -2519,7 +2952,8 @@ fun DesktopShellScreen(
                         },
                         onTaskbarBoundsChanged = { rect ->
                             viewModel.mouseController.updateTaskbarAreaBounds(rect)
-                        }
+                        },
+                        onAltTabClick = { viewModel.openOrCycleAltTab() }
                     )
                 }
 
@@ -2585,48 +3019,72 @@ fun DesktopShellScreen(
 
         // Desktop Drop Action Choice (Copy / Move / Shortcut / Cancel)
         viewModel.mouseController.pendingDesktopDrop?.let { (dropPayload, _) ->
-            if (dropPayload is DragPayload.FileOrFolder) {
-                DesktopDropChoiceDialog(
-                    payload = dropPayload,
-                    targetFolderName = null,
-                    onCopyHere = {
-                        viewModel.copyItemToDesktop(dropPayload.item.path)
-                        viewModel.mouseController.consumePendingDesktopDrop()
-                    },
-                    onMoveHere = {
-                        viewModel.moveItemToDesktop(dropPayload.item.path)
-                        viewModel.mouseController.consumePendingDesktopDrop()
-                    },
-                    onCreateShortcut = {
-                        viewModel.pinFileOrFolderToDesktop(dropPayload.item)
-                        viewModel.mouseController.consumePendingDesktopDrop()
-                    },
-                    onCancel = {
-                        viewModel.mouseController.consumePendingDesktopDrop()
-                    }
-                )
-            } else {
-                viewModel.mouseController.consumePendingDesktopDrop()
+            when (dropPayload) {
+                is DragPayload.FileOrFolder -> {
+                    DesktopDropChoiceDialog(
+                        payload = dropPayload,
+                        targetFolderName = null,
+                        onCopyHere = {
+                            viewModel.copyItemToDesktop(dropPayload.item.path)
+                            viewModel.mouseController.consumePendingDesktopDrop()
+                        },
+                        onMoveHere = {
+                            viewModel.moveItemToDesktop(dropPayload.item.path)
+                            viewModel.mouseController.consumePendingDesktopDrop()
+                        },
+                        onCreateShortcut = {
+                            viewModel.pinFileOrFolderToDesktop(dropPayload.item)
+                            viewModel.mouseController.consumePendingDesktopDrop()
+                        },
+                        onCancel = {
+                            viewModel.mouseController.consumePendingDesktopDrop()
+                        }
+                    )
+                }
+                is DragPayload.MultipleFiles -> {
+                    val paths = dropPayload.items.map { it.path }
+                    DesktopDropChoiceDialog(
+                        payload = dropPayload,
+                        targetFolderName = null,
+                        onCopyHere = {
+                            viewModel.copyPathsToDesktop(paths)
+                            viewModel.mouseController.consumePendingDesktopDrop()
+                        },
+                        onMoveHere = {
+                            viewModel.movePathsToDesktop(paths)
+                            viewModel.mouseController.consumePendingDesktopDrop()
+                        },
+                        onCreateShortcut = {
+                            viewModel.pinPathsToDesktop(dropPayload.items)
+                            viewModel.mouseController.consumePendingDesktopDrop()
+                        },
+                        onCancel = {
+                            viewModel.mouseController.consumePendingDesktopDrop()
+                        }
+                    )
+                }
+                else -> viewModel.mouseController.consumePendingDesktopDrop()
             }
         }
 
         // Folder Drop Action Choice (Copy into folder / Move into folder / Cancel)
         pendingFolderDrop?.let { (dropPayload, destPath, destName) ->
-            val srcPath = when (dropPayload) {
-                is DragPayload.FileOrFolder -> dropPayload.item.path
-                is DragPayload.PinnedFileShortcut -> dropPayload.shortcut.path
-                else -> null
+            val srcPaths = when (dropPayload) {
+                is DragPayload.FileOrFolder -> listOf(dropPayload.item.path)
+                is DragPayload.MultipleFiles -> dropPayload.items.map { it.path }
+                is DragPayload.PinnedFileShortcut -> listOf(dropPayload.shortcut.path)
+                else -> emptyList()
             }
-            if (srcPath != null) {
+            if (srcPaths.isNotEmpty()) {
                 DesktopDropChoiceDialog(
                     payload = dropPayload,
                     targetFolderName = destName,
                     onCopyHere = {
-                        viewModel.copyItemToFolder(srcPath, destPath)
+                        viewModel.copyPathsToFolder(srcPaths, destPath)
                         pendingFolderDrop = null
                     },
                     onMoveHere = {
-                        viewModel.moveItemToFolder(srcPath, destPath)
+                        viewModel.movePathsToFolder(srcPaths, destPath)
                         pendingFolderDrop = null
                     },
                     onCreateShortcut = { pendingFolderDrop = null },

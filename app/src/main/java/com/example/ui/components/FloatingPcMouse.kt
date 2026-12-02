@@ -552,8 +552,6 @@ fun FloatingPcMouse(
                                         mouseController.isRightButtonHeld = false
                                     }
                                 } else {
-                                    var totalMoveDist = 0f
-                                    var dragMotionEngaged = false
                                     mouseController.beginLeftPress(dispatchTargetView)
                                     try {
                                         while (true) {
@@ -565,19 +563,13 @@ fun FloatingPcMouse(
                                             if (!change.pressed) break
                                             val delta = change.positionChange()
                                             if (delta != Offset.Zero) {
-                                                totalMoveDist += hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
-                                                if (!dragMotionEngaged && totalMoveDist > 2.5f) {
-                                                    dragMotionEngaged = true
-                                                }
-                                                if (dragMotionEngaged) {
-                                                    change.consume()
-                                                    mouseController.moveByAccelerated(
-                                                        rawDelta = delta,
-                                                        sensitivity = sensitivity,
-                                                        enhancePrecision = enhancePointerPrecision,
-                                                        targetView = dispatchTargetView
-                                                    )
-                                                }
+                                                change.consume()
+                                                mouseController.moveByAccelerated(
+                                                    rawDelta = delta,
+                                                    sensitivity = sensitivity,
+                                                    enhancePrecision = enhancePointerPrecision,
+                                                    targetView = dispatchTargetView
+                                                )
                                             }
                                         }
                                     } finally {
@@ -839,8 +831,6 @@ fun FloatingPcMouse(
                                 down.consume()
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (rightActsAsLeft) {
-                                    var totalMoveDist = 0f
-                                    var dragMotionEngaged = false
                                     mouseController.beginLeftPress(dispatchTargetView)
                                     try {
                                         while (true) {
@@ -852,19 +842,13 @@ fun FloatingPcMouse(
                                             if (!change.pressed) break
                                             val delta = change.positionChange()
                                             if (delta != Offset.Zero) {
-                                                totalMoveDist += hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
-                                                if (!dragMotionEngaged && totalMoveDist > 2.5f) {
-                                                    dragMotionEngaged = true
-                                                }
-                                                if (dragMotionEngaged) {
-                                                    change.consume()
-                                                    mouseController.moveByAccelerated(
-                                                        rawDelta = delta,
-                                                        sensitivity = sensitivity,
-                                                        enhancePrecision = enhancePointerPrecision,
-                                                        targetView = dispatchTargetView
-                                                    )
-                                                }
+                                                change.consume()
+                                                mouseController.moveByAccelerated(
+                                                    rawDelta = delta,
+                                                    sensitivity = sensitivity,
+                                                    enhancePrecision = enhancePointerPrecision,
+                                                    targetView = dispatchTargetView
+                                                )
                                             }
                                         }
                                     } finally {
@@ -926,13 +910,12 @@ fun FloatingPcMouse(
                                     val delta = change.positionChange()
                                     if (delta != Offset.Zero) {
                                         totalDist += hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
-                                        // Micro-deadzone prevents tiny thumb wobble from shifting cursor off target before click
-                                        if (!engagedMotion && totalDist > 2.5f) {
+                                        if (!engagedMotion && totalDist > 0.8f) {
                                             engagedMotion = true
                                         }
                                         if (isQuickSecondTap &&
                                             !tapDragEngaged &&
-                                            totalDist > 11f &&
+                                            totalDist > 9f &&
                                             !mouseController.isDragActive &&
                                             !mouseController.isLeftButtonHeld
                                         ) {

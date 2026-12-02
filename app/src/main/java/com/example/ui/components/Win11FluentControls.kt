@@ -54,13 +54,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.CoolGray
-import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.IceWhite
+import com.example.ui.theme.LocalWin11Palette
 import com.example.ui.theme.ShutdownRed
-import com.example.ui.theme.WinControlAlt
-import com.example.ui.theme.WinControlFill
-import com.example.ui.theme.WinTextMuted
 import kotlin.math.roundToInt
 
 @Composable
@@ -72,12 +68,13 @@ fun Win11PivotTab(
     testTag: String? = null
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val pal = LocalWin11Palette.current
     val baseMod = modifier
         .clip(RoundedCornerShape(4.dp))
-        .background(if (selected) WinControlAlt else WinControlFill)
+        .background(if (selected) pal.controlAlt else pal.controlFill)
         .border(
             1.dp,
-            if (selected) accent.copy(alpha = 0.5f) else GlassBorder,
+            if (selected) accent.copy(alpha = 0.55f) else pal.glassBorder,
             RoundedCornerShape(4.dp)
         )
         .clickable(onClick = onClick)
@@ -91,7 +88,7 @@ fun Win11PivotTab(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) IceWhite else CoolGray
+            color = if (selected) pal.textPrimary else pal.textSecondary
         )
         Spacer(modifier = Modifier.height(2.dp))
         Box(
@@ -114,17 +111,18 @@ fun Win11FluentButton(
     testTag: String? = null
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val pal = LocalWin11Palette.current
     val bg = when {
-        !enabled -> Color(0xFF282828)
+        !enabled -> pal.subtleFill
         isPrimary -> accent
-        else -> WinControlFill
+        else -> pal.controlFill
     }
     val fg = when {
-        !enabled -> WinTextMuted
-        isPrimary -> Color.Black
-        else -> IceWhite
+        !enabled -> pal.textMuted
+        isPrimary -> pal.onAccent
+        else -> pal.textPrimary
     }
-    val borderColor = if (isPrimary && enabled) accent else GlassBorder
+    val borderColor = if (isPrimary && enabled) accent else pal.glassBorder
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -160,14 +158,15 @@ fun Win11Toggle(
     modifier: Modifier = Modifier
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val pal = LocalWin11Palette.current
     Box(
         contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
         modifier = modifier
             .width(42.dp)
             .height(22.dp)
             .clip(CircleShape)
-            .background(if (checked) accent else Color(0xFF1F1F1F))
-            .border(1.dp, if (checked) accent else WinTextMuted, CircleShape)
+            .background(if (checked) accent else pal.inputBg)
+            .border(1.dp, if (checked) accent else pal.textMuted, CircleShape)
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 3.dp)
     ) {
@@ -175,7 +174,7 @@ fun Win11Toggle(
             modifier = Modifier
                 .size(14.dp)
                 .clip(CircleShape)
-                .background(if (checked) Color.Black else CoolGray)
+                .background(if (checked) pal.onAccent else pal.textSecondary)
         )
     }
 }
@@ -187,21 +186,22 @@ fun Win11ToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val pal = LocalWin11Palette.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .background(WinControlFill)
-            .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+            .background(pal.controlFill)
+            .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = IceWhite)
+            Text(title, style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
             Spacer(modifier = Modifier.height(2.dp))
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = CoolGray)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
         }
         Spacer(modifier = Modifier.width(12.dp))
         Win11Toggle(checked = checked, onCheckedChange = onCheckedChange)
@@ -217,6 +217,7 @@ fun Win11Slider(
     testTag: String? = null
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val pal = LocalWin11Palette.current
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     val density = LocalDensity.current
@@ -258,7 +259,7 @@ fun Win11Slider(
                     .fillMaxWidth()
                     .height(4.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF454545))
+                    .background(pal.trackBg)
             )
             Box(
                 modifier = Modifier
@@ -275,8 +276,8 @@ fun Win11Slider(
                     .offset { IntOffset((fraction * usablePx).roundToInt(), 0) }
                     .size(16.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF2B2B2B))
-                    .border(1.5.dp, GlassBorder, CircleShape)
+                    .background(pal.controlFill)
+                    .border(1.5.dp, pal.glassBorder, CircleShape)
             ) {
                 Box(
                     modifier = Modifier
@@ -305,6 +306,7 @@ fun Win11TextBox(
     testTag: String? = null
 ) {
     val accent = MaterialTheme.colorScheme.primary
+    val pal = LocalWin11Palette.current
     var isFocused by remember { mutableStateOf(false) }
 
     Column(modifier = modifier) {
@@ -312,7 +314,7 @@ fun Win11TextBox(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = CoolGray,
+                color = pal.textSecondary,
                 modifier = Modifier.padding(bottom = 4.dp)
             )
         }
@@ -320,13 +322,13 @@ fun Win11TextBox(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(4.dp))
-                .background(Color(0xFF1F1F1F))
+                .background(pal.inputBg)
                 .border(
                     width = 1.dp,
                     color = when {
                         isError -> ShutdownRed
                         isFocused -> accent.copy(alpha = 0.7f)
-                        else -> GlassBorder
+                        else -> pal.glassBorder
                     },
                     shape = RoundedCornerShape(4.dp)
                 )
@@ -338,7 +340,7 @@ fun Win11TextBox(
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 if (leadingIcon != null) {
-                    Icon(leadingIcon, contentDescription = null, tint = if (isFocused) accent else CoolGray, modifier = Modifier.size(16.dp))
+                    Icon(leadingIcon, contentDescription = null, tint = if (isFocused) accent else pal.textSecondary, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                 }
                 Box(modifier = Modifier.weight(1f)) {
@@ -346,7 +348,7 @@ fun Win11TextBox(
                         Text(
                             text = placeholder,
                             style = MaterialTheme.typography.bodySmall,
-                            color = WinTextMuted,
+                            color = pal.textMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -356,7 +358,7 @@ fun Win11TextBox(
                         onValueChange = onValueChange,
                         singleLine = singleLine,
                         visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(color = IceWhite),
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = pal.textPrimary),
                         cursorBrush = SolidColor(accent),
                         keyboardOptions = if (onSubmit != null) KeyboardOptions(imeAction = ImeAction.Done) else KeyboardOptions.Default,
                         keyboardActions = if (onSubmit != null) KeyboardActions(onDone = { onSubmit() }) else KeyboardActions.Default,
@@ -375,7 +377,7 @@ fun Win11TextBox(
                         when {
                             isError -> ShutdownRed
                             isFocused -> accent
-                            else -> Color(0xFF3E3E3E)
+                            else -> pal.glassBorder
                         }
                     )
             )
@@ -401,13 +403,14 @@ fun Win11ExpanderCard(
     headerTrailing: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val pal = LocalWin11Palette.current
     var expanded by remember { mutableStateOf(initiallyExpanded) }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .background(WinControlFill)
-            .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+            .background(pal.controlFill)
+            .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -421,8 +424,8 @@ fun Win11ExpanderCard(
                 Spacer(modifier = Modifier.width(10.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = IceWhite)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = CoolGray)
+                Text(title, style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
             }
             if (headerTrailing != null) {
                 headerTrailing()
@@ -431,7 +434,7 @@ fun Win11ExpanderCard(
             Icon(
                 imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                 contentDescription = if (expanded) "Collapse" else "Expand",
-                tint = CoolGray,
+                tint = pal.textSecondary,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -440,7 +443,7 @@ fun Win11ExpanderCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF232323))
+                    .background(pal.subtleFill)
                     .padding(12.dp),
                 content = content
             )
@@ -451,7 +454,7 @@ fun Win11ExpanderCard(
 data class Win11ContextQuickAction(
     val label: String,
     val icon: ImageVector,
-    val tint: Color = IceWhite,
+    val tint: Color? = null,
     val enabled: Boolean = true,
     val onClick: () -> Unit
 )
@@ -462,6 +465,7 @@ fun Win11ContextMenuActionRow(
     modifier: Modifier = Modifier
 ) {
     if (actions.isEmpty()) return
+    val pal = LocalWin11Palette.current
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -470,19 +474,20 @@ fun Win11ContextMenuActionRow(
             .padding(horizontal = 6.dp, vertical = 4.dp)
     ) {
         actions.forEach { act ->
+            val resolvedTint = act.tint ?: pal.textPrimary
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .weight(1f)
                     .height(34.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (act.enabled) WinControlFill else Color.Transparent)
+                    .background(if (act.enabled) pal.controlFill else Color.Transparent)
                     .clickable(enabled = act.enabled, onClick = act.onClick)
             ) {
                 Icon(
                     imageVector = act.icon,
                     contentDescription = act.label,
-                    tint = if (act.enabled) act.tint else WinTextMuted.copy(alpha = 0.45f),
+                    tint = if (act.enabled) resolvedTint else pal.textMuted.copy(alpha = 0.45f),
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -493,10 +498,11 @@ fun Win11ContextMenuActionRow(
 @Composable
 fun Win11ShortcutHintText(shortcut: String) {
     if (shortcut.isBlank()) return
+    val pal = LocalWin11Palette.current
     Text(
         text = shortcut,
         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-        color = WinTextMuted
+        color = pal.textMuted
     )
 }
 

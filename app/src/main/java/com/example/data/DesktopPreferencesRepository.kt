@@ -4,33 +4,80 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.db.AppPreferenceEntity
+import com.example.data.db.BookmarkEntity
+import com.example.data.db.CalendarEventEntity
+import com.example.data.db.ClipboardEntryEntity
+import com.example.data.db.ClockAlarmEntity
+import com.example.data.db.DeskDroidDatabase
+import com.example.data.db.DesktopGridSlotEntity
+import com.example.data.db.DesktopPinnedItemEntity
+import com.example.data.db.EditorTabEntity
+import com.example.data.db.FocusTaskEntity
+import com.example.data.db.StickyNoteEntity
+import com.example.data.db.TerminalHistoryEntity
+import com.example.data.db.TerminalTabEntity
+import com.example.model.AnsiSpan
+import com.example.model.AnsiTerminalLine
 import com.example.model.AppRoutePreference
 import com.example.model.BrowserBookmark
 import com.example.model.CalendarEventItem
 import com.example.model.ClipboardEntry
 import com.example.model.ClockAlarmItem
+import com.example.model.CodeEditorTabItem
+import com.example.model.DesktopGridSlot
 import com.example.model.DesktopIconSize
 import com.example.model.DesktopPinnedItem
 import com.example.model.DesktopPreferencesState
 import com.example.model.FileMimeCategory
+import com.example.model.FocusTaskItem
 import com.example.model.GroupPolicyState
+import com.example.model.NotepadTabItem
 import com.example.model.OrientationPreference
+import com.example.model.StickyNoteColor
+import com.example.model.StickyNoteItem
+import com.example.model.TerminalTabSession
 import com.example.model.TrackpadSide
 import com.example.model.Win11AccentPreset
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 
 private val Context.deskDroidDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "deskdroid_os_prefs"
 )
 
 class DesktopPreferencesRepository(private val context: Context) {
+
+    private val db = DeskDroidDatabase.getInstance(context)
+    private val prefDao = db.appPreferenceDao()
+    private val workspaceDao = db.desktopWorkspaceDao()
+    private val stickyDao = db.stickyNoteDao()
+    private val focusDao = db.focusTaskDao()
+    private val clipDao = db.clipboardEntryDao()
+    private val alarmDao = db.clockAlarmDao()
+    private val calendarDao = db.calendarEventDao()
+    private val bookmarkDao = db.bookmarkDao()
+    private val editorDao = db.editorTabDao()
+    private val terminalDao = db.terminalSessionDao()
+
+    private val migrationMutex = Mutex()
+    @Volatile
+    private var migrationChecked = false
 
     private object Keys {
         val PINNED_PACKAGES = stringSetPreferencesKey("pinned_packages")
@@ -78,341 +125,876 @@ class DesktopPreferencesRepository(private val context: Context) {
         val SHOW_WIDGETS_ON_TASKBAR = booleanPreferencesKey("show_widgets_on_taskbar")
         val SHOW_TASK_VIEW_ON_TASKBAR = booleanPreferencesKey("show_task_view_on_taskbar")
         val PER_APP_LAUNCH_OVERRIDES = stringPreferencesKey("per_app_launch_overrides")
+        val IS_DARK_THEME = booleanPreferencesKey("is_dark_theme")
+        val AUTO_ARRANGE_DESKTOP_ICONS = booleanPreferencesKey("auto_arrange_desktop_icons")
+        val ALIGN_DESKTOP_ICONS_TO_GRID = booleanPreferencesKey("align_desktop_icons_to_grid")
+        val DESKTOP_GRID_POSITIONS = stringPreferencesKey("desktop_grid_positions")
+        val STICKY_NOTES_SERIALIZED = stringPreferencesKey("sticky_notes_serialized")
+        val FOCUS_TASKS_SERIALIZED = stringPreferencesKey("focus_tasks_serialized")
+        val FOCUS_COMPLETED_TODAY = intPreferencesKey("focus_completed_today")
     }
 
-    val preferencesFlow: Flow<DesktopPreferencesState> = context.deskDroidDataStore.data.map { prefs ->
+    private object PrefKeys {
+        const val MIGRATED_V1 = "migrated_from_datastore_v1"
+        const val PINNED_PACKAGES = "pinned_packages"
+        const val DESKTOP_ICON_ORDER = "desktop_icon_order"
+        const val NOTEPAD_TEXT = "notepad_text"
+        const val NOTEPAD_PATH = "notepad_path"
+        const val TRACKPAD_SIDE = "trackpad_side"
+        const val TRACKPAD_SENSITIVITY = "trackpad_sensitivity"
+        const val FLOATING_MOUSE_SCALE = "floating_mouse_scale"
+        const val FLOATING_MOUSE_POS_X = "floating_mouse_pos_x"
+        const val FLOATING_MOUSE_POS_Y = "floating_mouse_pos_y"
+        const val FLOATING_MOUSE_LOCKED = "floating_mouse_locked"
+        const val FLOATING_MOUSE_VISIBLE = "floating_mouse_visible"
+        const val SCROLL_INACTIVE_WINDOWS = "scroll_inactive_windows"
+        const val SWAP_MOUSE_BUTTONS = "swap_mouse_buttons"
+        const val ENHANCE_POINTER_PRECISION = "enhance_pointer_precision"
+        const val STRICT_MOUSE_ONLY_MODE = "strict_mouse_only_mode"
+        const val SNAP_CURSOR_DEFAULT_BTN = "snap_cursor_default_btn"
+        const val SHOW_POINTER_TRAILS = "show_pointer_trails"
+        const val ORIENTATION_PREF = "orientation_pref"
+        const val WALLPAPER_VARIANT = "wallpaper_variant"
+        const val STRICT_LOCK_ON_START = "strict_lock_on_start"
+        const val INSIDE_ONLY_MODE = "inside_only_mode"
+        const val REQUIRE_MANDATORY_LOCK_GATE = "require_mandatory_lock_gate"
+        const val HAS_COMPLETED_STORAGE_OOBE = "has_completed_storage_oobe"
+        const val NIGHT_LIGHT_ENABLED = "night_light_enabled"
+        const val ICON_SIZE = "desktop_icon_size"
+        const val PC_USER_NAME = "pc_user_name"
+        const val SHUTDOWN_PIN = "shutdown_pin"
+        const val SHOW_BATTERY_PCT = "show_battery_pct"
+        const val TASKBAR_LEFT_ALIGNED = "taskbar_left_aligned"
+        const val SHOW_QUICK_SHORTCUT_BAR = "show_quick_shortcut_bar"
+        const val ENABLE_WIN11_SOUNDS = "enable_win11_sounds"
+        const val GROUP_POLICY_SERIALIZED = "group_policy_serialized"
+        const val VAULT_PIN_HASH = "vault_pin_hash"
+        const val ACCENT_PRESET = "accent_preset"
+        const val WHEEL_SCROLL_LINES = "wheel_scroll_lines"
+        const val USE_24_HOUR_CLOCK = "use_24_hour_clock"
+        const val TOP_EDGE_SYSTEM_SHADE = "top_edge_system_shade"
+        const val SHOW_WIDGETS_ON_TASKBAR = "show_widgets_on_taskbar"
+        const val SHOW_TASK_VIEW_ON_TASKBAR = "show_task_view_on_taskbar"
+        const val PER_APP_LAUNCH_OVERRIDES = "per_app_launch_overrides"
+        const val IS_DARK_THEME = "is_dark_theme"
+        const val AUTO_ARRANGE_DESKTOP_ICONS = "auto_arrange_desktop_icons"
+        const val ALIGN_DESKTOP_ICONS_TO_GRID = "align_desktop_icons_to_grid"
+        const val FOCUS_COMPLETED_TODAY = "focus_completed_today"
+        const val TERMINAL_FONT_SIZE_SP = "terminal_font_size_sp"
+        const val EDITOR_KIND_NOTEPAD = "NOTEPAD"
+        const val EDITOR_KIND_CODE = "CODE"
+    }
+
+    private data class WorkspaceBundle(
+        val prefs: Map<String, String>,
+        val pinnedItems: List<DesktopPinnedItem>,
+        val gridSlots: Map<String, DesktopGridSlot>,
+        val stickyNotes: List<StickyNoteItem>
+    )
+
+    private data class ProductivityBundle(
+        val focusTasks: List<FocusTaskItem>,
+        val clipboardEntries: List<ClipboardEntry>,
+        val clockAlarms: List<ClockAlarmItem>,
+        val calendarEvents: List<CalendarEventItem>,
+        val bookmarks: List<BrowserBookmark>
+    )
+
+    private val workspaceFlow: Flow<WorkspaceBundle> = combine(
+        prefDao.observeAll(),
+        workspaceDao.observePinnedItems(),
+        workspaceDao.observeGridSlots(),
+        stickyDao.observeAll()
+    ) { prefRows, pinnedRows, gridRows, stickyRows ->
+        WorkspaceBundle(
+            prefs = prefRows.associate { it.key to it.value },
+            pinnedItems = pinnedRows.map { entity ->
+                val cat = runCatching { FileMimeCategory.valueOf(entity.categoryName) }
+                    .getOrDefault(if (entity.isDirectory) FileMimeCategory.FOLDER else FileMimeCategory.OTHER)
+                DesktopPinnedItem(
+                    id = entity.id,
+                    label = entity.label,
+                    path = entity.path,
+                    isDirectory = entity.isDirectory,
+                    category = cat
+                )
+            },
+            gridSlots = gridRows.associate { it.shortcutId to DesktopGridSlot(it.col, it.row) },
+            stickyNotes = stickyRows.map { entity ->
+                StickyNoteItem(
+                    id = entity.id,
+                    title = entity.title,
+                    content = entity.content,
+                    color = runCatching { StickyNoteColor.valueOf(entity.colorName) }.getOrDefault(StickyNoteColor.YELLOW),
+                    isPinnedToDesktop = entity.isPinnedToDesktop,
+                    updatedAt = entity.updatedAt
+                )
+            }
+        )
+    }
+
+    private val productivityFlow: Flow<ProductivityBundle> = combine(
+        focusDao.observeAll(),
+        clipDao.observeAll(),
+        alarmDao.observeAll(),
+        calendarDao.observeAll(),
+        bookmarkDao.observeAll()
+    ) { focusRows, clipRows, alarmRows, calRows, bookmarkRows ->
+        ProductivityBundle(
+            focusTasks = focusRows.map { FocusTaskItem(it.id, it.title, it.isDone) },
+            clipboardEntries = clipRows.map { ClipboardEntry(it.id, it.text, it.timestamp, it.isPinned) },
+            clockAlarms = alarmRows.map { ClockAlarmItem(it.id, it.hour, it.minute, it.label, it.isEnabled) },
+            calendarEvents = calRows.map { CalendarEventItem(it.id, it.dateKey, it.title, it.timeLabel) },
+            bookmarks = bookmarkRows.map { BrowserBookmark(it.title, it.url) }
+        )
+    }
+
+    val preferencesFlow: Flow<DesktopPreferencesState> = flow {
+        ensureMigrated()
+        emitAll(
+            combine(workspaceFlow, productivityFlow) { ws, prod ->
+                buildPreferencesState(ws, prod)
+            }
+        )
+    }
+
+    suspend fun getInitialPreferences(): DesktopPreferencesState = preferencesFlow.first()
+
+    private fun buildPreferencesState(
+        ws: WorkspaceBundle,
+        prod: ProductivityBundle
+    ): DesktopPreferencesState {
         val defaultState = DesktopPreferencesState()
-        val bookmarksRaw = prefs[Keys.BOOKMARKS_SERIALIZED]
-        val bookmarks = if (bookmarksRaw.isNullOrBlank()) {
-            defaultState.bookmarks
-        } else {
-            bookmarksRaw.split("\n").mapNotNull { line ->
-                val parts = line.split("||", limit = 2)
-                if (parts.size == 2) BrowserBookmark(parts[0], parts[1]) else null
-            }.ifEmpty { defaultState.bookmarks }
-        }
+        val p = ws.prefs
 
-        val trackpadSide = runCatching {
-            TrackpadSide.valueOf(prefs[Keys.TRACKPAD_SIDE] ?: TrackpadSide.RIGHT.name)
-        }.getOrDefault(TrackpadSide.RIGHT)
+        val pinnedPackages = p[PrefKeys.PINNED_PACKAGES]
+            ?.split("\n")
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            ?: emptySet()
 
-        val orientation = runCatching {
-            OrientationPreference.valueOf(
-                prefs[Keys.ORIENTATION_PREF] ?: OrientationPreference.LANDSCAPE.name
-            )
-        }.getOrDefault(OrientationPreference.LANDSCAPE)
-
-        val iconSize = runCatching {
-            DesktopIconSize.valueOf(prefs[Keys.ICON_SIZE] ?: DesktopIconSize.MEDIUM.name)
-        }.getOrDefault(DesktopIconSize.MEDIUM)
-
-        val clipboardEntries = decodeClipboard(prefs[Keys.CLIPBOARD_SERIALIZED])
-        val clockAlarms = decodeAlarms(prefs[Keys.ALARMS_SERIALIZED])
-        val calendarEvents = decodeCalendarEvents(prefs[Keys.CALENDAR_EVENTS_SERIALIZED])
-        val pinnedDesktopFiles = decodePinnedDesktopFiles(prefs[Keys.PINNED_DESKTOP_FILES])
-        val desktopIconOrder = prefs[Keys.DESKTOP_ICON_ORDER]
+        val desktopIconOrder = p[PrefKeys.DESKTOP_ICON_ORDER]
             ?.split("\n")
             ?.filter { it.isNotBlank() }
             ?: emptyList()
 
-        DesktopPreferencesState(
-            pinnedPackages = prefs[Keys.PINNED_PACKAGES] ?: emptySet(),
-            pinnedDesktopFiles = pinnedDesktopFiles,
+        val trackpadSide = runCatching {
+            TrackpadSide.valueOf(p[PrefKeys.TRACKPAD_SIDE] ?: TrackpadSide.RIGHT.name)
+        }.getOrDefault(TrackpadSide.RIGHT)
+
+        val orientation = runCatching {
+            OrientationPreference.valueOf(p[PrefKeys.ORIENTATION_PREF] ?: OrientationPreference.LANDSCAPE.name)
+        }.getOrDefault(OrientationPreference.LANDSCAPE)
+
+        val iconSize = runCatching {
+            DesktopIconSize.valueOf(p[PrefKeys.ICON_SIZE] ?: DesktopIconSize.MEDIUM.name)
+        }.getOrDefault(DesktopIconSize.MEDIUM)
+
+        val accentPreset = runCatching {
+            Win11AccentPreset.valueOf(p[PrefKeys.ACCENT_PRESET] ?: Win11AccentPreset.BLUE.name)
+        }.getOrDefault(Win11AccentPreset.BLUE)
+
+        return DesktopPreferencesState(
+            pinnedPackages = pinnedPackages,
+            pinnedDesktopFiles = ws.pinnedItems,
             desktopIconOrder = desktopIconOrder,
-            bookmarks = bookmarks,
-            notepadText = prefs[Keys.NOTEPAD_TEXT] ?: defaultState.notepadText,
-            notepadPath = prefs[Keys.NOTEPAD_PATH] ?: "",
+            bookmarks = prod.bookmarks.ifEmpty { defaultState.bookmarks },
+            notepadText = p[PrefKeys.NOTEPAD_TEXT] ?: defaultState.notepadText,
+            notepadPath = p[PrefKeys.NOTEPAD_PATH] ?: "",
             trackpadSide = trackpadSide,
-            trackpadSensitivity = prefs[Keys.TRACKPAD_SENSITIVITY] ?: 1.75f,
-            floatingMouseScale = (prefs[Keys.FLOATING_MOUSE_SCALE] ?: 1.0f).coerceIn(0.65f, 1.65f),
-            floatingMouseXFraction = (prefs[Keys.FLOATING_MOUSE_POS_X] ?: 0.96f).coerceIn(0f, 1f),
-            floatingMouseYFraction = (prefs[Keys.FLOATING_MOUSE_POS_Y] ?: 0.92f).coerceIn(0f, 1f),
-            isFloatingMouseLocked = prefs[Keys.FLOATING_MOUSE_LOCKED] ?: false,
-            isFloatingMouseVisible = prefs[Keys.FLOATING_MOUSE_VISIBLE] ?: true,
-            scrollInactiveWindows = prefs[Keys.SCROLL_INACTIVE_WINDOWS] ?: true,
-            swapMouseButtons = prefs[Keys.SWAP_MOUSE_BUTTONS] ?: false,
-            enhancePointerPrecision = prefs[Keys.ENHANCE_POINTER_PRECISION] ?: true,
-            strictMouseOnlyMode = prefs[Keys.STRICT_MOUSE_ONLY_MODE] ?: false,
-            snapCursorToDefaultButton = prefs[Keys.SNAP_CURSOR_DEFAULT_BTN] ?: true,
-            showPointerTrails = prefs[Keys.SHOW_POINTER_TRAILS] ?: false,
+            trackpadSensitivity = (p[PrefKeys.TRACKPAD_SENSITIVITY]?.toFloatOrNull() ?: 1.75f).coerceIn(0.8f, 3.2f),
+            floatingMouseScale = (p[PrefKeys.FLOATING_MOUSE_SCALE]?.toFloatOrNull() ?: 1.0f).coerceIn(0.65f, 1.65f),
+            floatingMouseXFraction = (p[PrefKeys.FLOATING_MOUSE_POS_X]?.toFloatOrNull() ?: 0.96f).coerceIn(0f, 1f),
+            floatingMouseYFraction = (p[PrefKeys.FLOATING_MOUSE_POS_Y]?.toFloatOrNull() ?: 0.92f).coerceIn(0f, 1f),
+            isFloatingMouseLocked = p[PrefKeys.FLOATING_MOUSE_LOCKED]?.toBooleanStrictOrNull() ?: false,
+            isFloatingMouseVisible = p[PrefKeys.FLOATING_MOUSE_VISIBLE]?.toBooleanStrictOrNull() ?: true,
+            scrollInactiveWindows = p[PrefKeys.SCROLL_INACTIVE_WINDOWS]?.toBooleanStrictOrNull() ?: true,
+            swapMouseButtons = p[PrefKeys.SWAP_MOUSE_BUTTONS]?.toBooleanStrictOrNull() ?: false,
+            enhancePointerPrecision = p[PrefKeys.ENHANCE_POINTER_PRECISION]?.toBooleanStrictOrNull() ?: true,
+            strictMouseOnlyMode = p[PrefKeys.STRICT_MOUSE_ONLY_MODE]?.toBooleanStrictOrNull() ?: false,
+            snapCursorToDefaultButton = p[PrefKeys.SNAP_CURSOR_DEFAULT_BTN]?.toBooleanStrictOrNull() ?: true,
+            showPointerTrails = p[PrefKeys.SHOW_POINTER_TRAILS]?.toBooleanStrictOrNull() ?: false,
             orientationPreference = orientation,
-            wallpaperVariant = prefs[Keys.WALLPAPER_VARIANT] ?: 0,
-            strictLockOnStart = prefs[Keys.STRICT_LOCK_ON_START] ?: true,
-            insideOnlyMode = if (prefs[Keys.APP_LAUNCH_UNLOCKED_V2] == true) {
-                prefs[Keys.INSIDE_ONLY_MODE] ?: false
-            } else {
-                false
-            },
-            requireMandatoryLockGate = prefs[Keys.REQUIRE_MANDATORY_LOCK_GATE] ?: true,
-            nightLightEnabled = prefs[Keys.NIGHT_LIGHT_ENABLED] ?: false,
+            wallpaperVariant = p[PrefKeys.WALLPAPER_VARIANT]?.toIntOrNull() ?: 0,
+            strictLockOnStart = p[PrefKeys.STRICT_LOCK_ON_START]?.toBooleanStrictOrNull() ?: true,
+            insideOnlyMode = p[PrefKeys.INSIDE_ONLY_MODE]?.toBooleanStrictOrNull() ?: false,
+            requireMandatoryLockGate = p[PrefKeys.REQUIRE_MANDATORY_LOCK_GATE]?.toBooleanStrictOrNull() ?: false,
+            hasCompletedStorageOobe = p[PrefKeys.HAS_COMPLETED_STORAGE_OOBE]?.toBooleanStrictOrNull() ?: false,
+            nightLightEnabled = p[PrefKeys.NIGHT_LIGHT_ENABLED]?.toBooleanStrictOrNull() ?: false,
             iconSize = iconSize,
-            pcUserName = prefs[Keys.PC_USER_NAME] ?: "Admin PC",
-            shutdownPin = prefs[Keys.SHUTDOWN_PIN] ?: "",
-            clipboardEntries = clipboardEntries,
-            clockAlarms = clockAlarms,
-            calendarEvents = calendarEvents,
-            showBatteryPercentage = prefs[Keys.SHOW_BATTERY_PCT] ?: true,
-            taskbarLeftAligned = prefs[Keys.TASKBAR_LEFT_ALIGNED] ?: false,
-            showQuickShortcutBar = prefs[Keys.SHOW_QUICK_SHORTCUT_BAR] ?: false,
-            enableWin11Sounds = prefs[Keys.ENABLE_WIN11_SOUNDS] ?: true,
-            groupPolicy = decodeGroupPolicy(prefs[Keys.GROUP_POLICY_SERIALIZED]),
-            vaultPinHash = prefs[Keys.VAULT_PIN_HASH] ?: "",
-            accentPreset = runCatching {
-                Win11AccentPreset.valueOf(prefs[Keys.ACCENT_PRESET] ?: Win11AccentPreset.BLUE.name)
-            }.getOrDefault(Win11AccentPreset.BLUE),
-            wheelScrollLines = (prefs[Keys.WHEEL_SCROLL_LINES] ?: 3).coerceIn(1, 8),
-            use24HourClock = prefs[Keys.USE_24_HOUR_CLOCK] ?: false,
-            topEdgeSystemShadeEnabled = prefs[Keys.TOP_EDGE_SYSTEM_SHADE] ?: true,
-            showWidgetsOnTaskbar = prefs[Keys.SHOW_WIDGETS_ON_TASKBAR] ?: true,
-            showTaskViewOnTaskbar = prefs[Keys.SHOW_TASK_VIEW_ON_TASKBAR] ?: true,
-            perAppLaunchOverrides = decodeAppLaunchOverrides(prefs[Keys.PER_APP_LAUNCH_OVERRIDES])
+            pcUserName = p[PrefKeys.PC_USER_NAME] ?: "Admin PC",
+            shutdownPin = p[PrefKeys.SHUTDOWN_PIN] ?: "",
+            clipboardEntries = prod.clipboardEntries,
+            clockAlarms = prod.clockAlarms,
+            calendarEvents = prod.calendarEvents,
+            showBatteryPercentage = p[PrefKeys.SHOW_BATTERY_PCT]?.toBooleanStrictOrNull() ?: true,
+            taskbarLeftAligned = p[PrefKeys.TASKBAR_LEFT_ALIGNED]?.toBooleanStrictOrNull() ?: false,
+            showQuickShortcutBar = p[PrefKeys.SHOW_QUICK_SHORTCUT_BAR]?.toBooleanStrictOrNull() ?: false,
+            enableWin11Sounds = p[PrefKeys.ENABLE_WIN11_SOUNDS]?.toBooleanStrictOrNull() ?: true,
+            groupPolicy = decodeGroupPolicy(p[PrefKeys.GROUP_POLICY_SERIALIZED]),
+            vaultPinHash = p[PrefKeys.VAULT_PIN_HASH] ?: "",
+            accentPreset = accentPreset,
+            wheelScrollLines = (p[PrefKeys.WHEEL_SCROLL_LINES]?.toIntOrNull() ?: 3).coerceIn(1, 8),
+            use24HourClock = p[PrefKeys.USE_24_HOUR_CLOCK]?.toBooleanStrictOrNull() ?: false,
+            topEdgeSystemShadeEnabled = p[PrefKeys.TOP_EDGE_SYSTEM_SHADE]?.toBooleanStrictOrNull() ?: true,
+            showWidgetsOnTaskbar = p[PrefKeys.SHOW_WIDGETS_ON_TASKBAR]?.toBooleanStrictOrNull() ?: true,
+            showTaskViewOnTaskbar = p[PrefKeys.SHOW_TASK_VIEW_ON_TASKBAR]?.toBooleanStrictOrNull() ?: true,
+            perAppLaunchOverrides = decodeAppLaunchOverrides(p[PrefKeys.PER_APP_LAUNCH_OVERRIDES]),
+            isDarkTheme = p[PrefKeys.IS_DARK_THEME]?.toBooleanStrictOrNull() ?: true,
+            autoArrangeDesktopIcons = p[PrefKeys.AUTO_ARRANGE_DESKTOP_ICONS]?.toBooleanStrictOrNull() ?: false,
+            alignDesktopIconsToGrid = p[PrefKeys.ALIGN_DESKTOP_ICONS_TO_GRID]?.toBooleanStrictOrNull() ?: true,
+            desktopIconGridPositions = ws.gridSlots,
+            stickyNotes = ws.stickyNotes,
+            focusTasks = prod.focusTasks,
+            focusCompletedToday = p[PrefKeys.FOCUS_COMPLETED_TODAY]?.toIntOrNull() ?: 0,
+            terminalFontSizeSp = (p[PrefKeys.TERMINAL_FONT_SIZE_SP]?.toFloatOrNull() ?: 10.5f).coerceIn(8.5f, 18.0f)
         )
     }
 
-    suspend fun togglePinnedPackage(packageName: String) {
-        context.deskDroidDataStore.edit { prefs ->
-            val current = prefs[Keys.PINNED_PACKAGES] ?: emptySet()
-            prefs[Keys.PINNED_PACKAGES] = if (packageName in current) {
-                current - packageName
-            } else {
-                current + packageName
+    private suspend fun ensureMigrated() {
+        if (migrationChecked) return
+        migrationMutex.withLock {
+            if (migrationChecked) return
+            withContext(Dispatchers.IO) {
+                if (prefDao.getByKey(PrefKeys.MIGRATED_V1) == null) {
+                    runCatching {
+                        val legacy = context.deskDroidDataStore.data.first()
+                        val entries = mutableListOf<AppPreferenceEntity>()
+
+                        legacy[Keys.PINNED_PACKAGES]?.let { pkgs ->
+                            entries += AppPreferenceEntity(PrefKeys.PINNED_PACKAGES, pkgs.joinToString("\n"))
+                        }
+                        legacy[Keys.DESKTOP_ICON_ORDER]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.DESKTOP_ICON_ORDER, it)
+                        }
+                        legacy[Keys.NOTEPAD_TEXT]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.NOTEPAD_TEXT, it)
+                        }
+                        legacy[Keys.NOTEPAD_PATH]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.NOTEPAD_PATH, it)
+                        }
+                        legacy[Keys.TRACKPAD_SIDE]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.TRACKPAD_SIDE, it)
+                        }
+                        legacy[Keys.TRACKPAD_SENSITIVITY]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.TRACKPAD_SENSITIVITY, it.toString())
+                        }
+                        legacy[Keys.FLOATING_MOUSE_SCALE]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.FLOATING_MOUSE_SCALE, it.toString())
+                        }
+                        legacy[Keys.FLOATING_MOUSE_POS_X]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.FLOATING_MOUSE_POS_X, it.toString())
+                        }
+                        legacy[Keys.FLOATING_MOUSE_POS_Y]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.FLOATING_MOUSE_POS_Y, it.toString())
+                        }
+                        legacy[Keys.FLOATING_MOUSE_LOCKED]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.FLOATING_MOUSE_LOCKED, it.toString())
+                        }
+                        legacy[Keys.FLOATING_MOUSE_VISIBLE]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.FLOATING_MOUSE_VISIBLE, it.toString())
+                        }
+                        legacy[Keys.SCROLL_INACTIVE_WINDOWS]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.SCROLL_INACTIVE_WINDOWS, it.toString())
+                        }
+                        legacy[Keys.SWAP_MOUSE_BUTTONS]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.SWAP_MOUSE_BUTTONS, it.toString())
+                        }
+                        legacy[Keys.ENHANCE_POINTER_PRECISION]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.ENHANCE_POINTER_PRECISION, it.toString())
+                        }
+                        legacy[Keys.STRICT_MOUSE_ONLY_MODE]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.STRICT_MOUSE_ONLY_MODE, it.toString())
+                        }
+                        legacy[Keys.SNAP_CURSOR_DEFAULT_BTN]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.SNAP_CURSOR_DEFAULT_BTN, it.toString())
+                        }
+                        legacy[Keys.SHOW_POINTER_TRAILS]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.SHOW_POINTER_TRAILS, it.toString())
+                        }
+                        legacy[Keys.ORIENTATION_PREF]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.ORIENTATION_PREF, it)
+                        }
+                        legacy[Keys.WALLPAPER_VARIANT]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.WALLPAPER_VARIANT, it.toString())
+                        }
+                        legacy[Keys.STRICT_LOCK_ON_START]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.STRICT_LOCK_ON_START, it.toString())
+                        }
+                        if (legacy[Keys.APP_LAUNCH_UNLOCKED_V2] == true) {
+                            legacy[Keys.INSIDE_ONLY_MODE]?.let {
+                                entries += AppPreferenceEntity(PrefKeys.INSIDE_ONLY_MODE, it.toString())
+                            }
+                        }
+                        legacy[Keys.NIGHT_LIGHT_ENABLED]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.NIGHT_LIGHT_ENABLED, it.toString())
+                        }
+                        legacy[Keys.ICON_SIZE]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.ICON_SIZE, it)
+                        }
+                        legacy[Keys.PC_USER_NAME]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.PC_USER_NAME, it)
+                        }
+                        legacy[Keys.SHUTDOWN_PIN]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.SHUTDOWN_PIN, it)
+                        }
+                        legacy[Keys.SHOW_BATTERY_PCT]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.SHOW_BATTERY_PCT, it.toString())
+                        }
+                        legacy[Keys.TASKBAR_LEFT_ALIGNED]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.TASKBAR_LEFT_ALIGNED, it.toString())
+                        }
+                        legacy[Keys.SHOW_QUICK_SHORTCUT_BAR]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.SHOW_QUICK_SHORTCUT_BAR, it.toString())
+                        }
+                        legacy[Keys.ENABLE_WIN11_SOUNDS]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.ENABLE_WIN11_SOUNDS, it.toString())
+                        }
+                        legacy[Keys.GROUP_POLICY_SERIALIZED]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.GROUP_POLICY_SERIALIZED, it)
+                        }
+                        legacy[Keys.VAULT_PIN_HASH]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.VAULT_PIN_HASH, it)
+                        }
+                        legacy[Keys.ACCENT_PRESET]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.ACCENT_PRESET, it)
+                        }
+                        legacy[Keys.WHEEL_SCROLL_LINES]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.WHEEL_SCROLL_LINES, it.toString())
+                        }
+                        legacy[Keys.USE_24_HOUR_CLOCK]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.USE_24_HOUR_CLOCK, it.toString())
+                        }
+                        legacy[Keys.TOP_EDGE_SYSTEM_SHADE]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.TOP_EDGE_SYSTEM_SHADE, it.toString())
+                        }
+                        legacy[Keys.SHOW_WIDGETS_ON_TASKBAR]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.SHOW_WIDGETS_ON_TASKBAR, it.toString())
+                        }
+                        legacy[Keys.SHOW_TASK_VIEW_ON_TASKBAR]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.SHOW_TASK_VIEW_ON_TASKBAR, it.toString())
+                        }
+                        legacy[Keys.PER_APP_LAUNCH_OVERRIDES]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.PER_APP_LAUNCH_OVERRIDES, it)
+                        }
+                        legacy[Keys.IS_DARK_THEME]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.IS_DARK_THEME, it.toString())
+                        }
+                        legacy[Keys.AUTO_ARRANGE_DESKTOP_ICONS]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.AUTO_ARRANGE_DESKTOP_ICONS, it.toString())
+                        }
+                        legacy[Keys.ALIGN_DESKTOP_ICONS_TO_GRID]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.ALIGN_DESKTOP_ICONS_TO_GRID, it.toString())
+                        }
+                        legacy[Keys.FOCUS_COMPLETED_TODAY]?.let {
+                            entries += AppPreferenceEntity(PrefKeys.FOCUS_COMPLETED_TODAY, it.toString())
+                        }
+
+                        // Migrate structured relational tables if legacy DataStore had entries
+                        val legacyPinned = decodePinnedDesktopFiles(legacy[Keys.PINNED_DESKTOP_FILES])
+                        if (legacyPinned.isNotEmpty()) {
+                            workspaceDao.replacePinnedItems(
+                                legacyPinned.mapIndexed { idx, item ->
+                                    DesktopPinnedItemEntity(
+                                        id = item.id,
+                                        label = item.label,
+                                        path = item.path,
+                                        isDirectory = item.isDirectory,
+                                        categoryName = item.category.name,
+                                        sortOrder = idx
+                                    )
+                                }
+                            )
+                        }
+                        val legacyGrid = decodeGridPositions(legacy[Keys.DESKTOP_GRID_POSITIONS])
+                        if (legacyGrid.isNotEmpty()) {
+                            workspaceDao.replaceGridSlots(
+                                legacyGrid.entries.map { (id, slot) ->
+                                    DesktopGridSlotEntity(id, slot.col, slot.row)
+                                }
+                            )
+                        }
+                        val legacySticky = decodeStickyNotes(legacy[Keys.STICKY_NOTES_SERIALIZED])
+                        if (legacySticky.isNotEmpty()) {
+                            stickyDao.replaceAll(
+                                legacySticky.map {
+                                    StickyNoteEntity(it.id, it.title, it.content, it.color.name, it.isPinnedToDesktop, it.updatedAt)
+                                }
+                            )
+                        }
+                        val legacyFocus = decodeFocusTasks(legacy[Keys.FOCUS_TASKS_SERIALIZED])
+                        if (legacyFocus.isNotEmpty()) {
+                            focusDao.replaceAll(
+                                legacyFocus.mapIndexed { idx, t -> FocusTaskEntity(t.id, t.title, t.isDone, idx) }
+                            )
+                        }
+                        val legacyClip = decodeClipboard(legacy[Keys.CLIPBOARD_SERIALIZED])
+                        if (legacyClip.isNotEmpty()) {
+                            clipDao.replaceAll(
+                                legacyClip.take(25).map { ClipboardEntryEntity(it.id, it.text, it.timestamp, it.isPinned) }
+                            )
+                        }
+                        val legacyAlarms = decodeAlarms(legacy[Keys.ALARMS_SERIALIZED])
+                        if (legacyAlarms.isNotEmpty()) {
+                            alarmDao.replaceAll(
+                                legacyAlarms.map { ClockAlarmEntity(it.id, it.hour, it.minute, it.label, it.isEnabled) }
+                            )
+                        }
+                        val legacyCal = decodeCalendarEvents(legacy[Keys.CALENDAR_EVENTS_SERIALIZED])
+                        if (legacyCal.isNotEmpty()) {
+                            calendarDao.replaceAll(
+                                legacyCal.map { CalendarEventEntity(it.id, it.dateKey, it.title, it.timeLabel) }
+                            )
+                        }
+
+                        val bookmarksRaw = legacy[Keys.BOOKMARKS_SERIALIZED]
+                        val initialBookmarks = if (bookmarksRaw.isNullOrBlank()) {
+                            DesktopPreferencesState().bookmarks
+                        } else {
+                            bookmarksRaw.split("\n").mapNotNull { line ->
+                                val parts = line.split("||", limit = 2)
+                                if (parts.size == 2) BrowserBookmark(parts[0], parts[1]) else null
+                            }.ifEmpty { DesktopPreferencesState().bookmarks }
+                        }
+                        if (bookmarkDao.getAllOnce().isEmpty()) {
+                            bookmarkDao.replaceAll(
+                                initialBookmarks.distinctBy { it.url }.mapIndexed { idx, bm ->
+                                    BookmarkEntity(url = bm.url, title = bm.title, sortOrder = idx)
+                                }
+                            )
+                        }
+
+                        entries += AppPreferenceEntity(PrefKeys.MIGRATED_V1, "true")
+                        prefDao.upsertAll(entries)
+                    }.onFailure {
+                        prefDao.upsert(AppPreferenceEntity(PrefKeys.MIGRATED_V1, "true"))
+                    }
+                }
             }
+            migrationChecked = true
+        }
+    }
+
+    private suspend fun upsertPref(key: String, value: String) {
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            prefDao.upsert(AppPreferenceEntity(key, value))
+        }
+    }
+
+    suspend fun togglePinnedPackage(packageName: String) {
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            val current = prefDao.getByKey(PrefKeys.PINNED_PACKAGES)?.value
+                ?.split("\n")?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+            val updated = if (packageName in current) current - packageName else current + packageName
+            prefDao.upsert(AppPreferenceEntity(PrefKeys.PINNED_PACKAGES, updated.joinToString("\n")))
         }
     }
 
     suspend fun pinPackage(packageName: String) {
-        context.deskDroidDataStore.edit { prefs ->
-            val current = prefs[Keys.PINNED_PACKAGES] ?: emptySet()
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            val current = prefDao.getByKey(PrefKeys.PINNED_PACKAGES)?.value
+                ?.split("\n")?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
             if (packageName !in current) {
-                prefs[Keys.PINNED_PACKAGES] = current + packageName
+                prefDao.upsert(AppPreferenceEntity(PrefKeys.PINNED_PACKAGES, (current + packageName).joinToString("\n")))
             }
         }
     }
 
     suspend fun savePinnedDesktopFiles(items: List<DesktopPinnedItem>) {
-        context.deskDroidDataStore.edit { prefs ->
-            prefs[Keys.PINNED_DESKTOP_FILES] = items.joinToString("\n") { item ->
-                val cleanLabel = item.label.replace("\n", " ").replace("||", " ")
-                val cleanPath = item.path.replace("\n", " ").replace("||", " ")
-                "${item.id}||$cleanLabel||$cleanPath||${item.isDirectory}||${item.category.name}"
-            }
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            workspaceDao.replacePinnedItems(
+                items.mapIndexed { idx, item ->
+                    DesktopPinnedItemEntity(
+                        id = item.id,
+                        label = item.label,
+                        path = item.path,
+                        isDirectory = item.isDirectory,
+                        categoryName = item.category.name,
+                        sortOrder = idx
+                    )
+                }
+            )
         }
     }
 
     suspend fun saveDesktopIconOrder(order: List<String>) {
-        context.deskDroidDataStore.edit { prefs ->
-            prefs[Keys.DESKTOP_ICON_ORDER] = order.distinct().joinToString("\n")
-        }
+        upsertPref(PrefKeys.DESKTOP_ICON_ORDER, order.distinct().joinToString("\n"))
     }
 
     suspend fun addBookmark(bookmark: BrowserBookmark) {
-        context.deskDroidDataStore.edit { prefs ->
-            val existing = prefs[Keys.BOOKMARKS_SERIALIZED]
-            val currentList = if (existing.isNullOrBlank()) {
-                DesktopPreferencesState().bookmarks
-            } else {
-                existing.split("\n").mapNotNull { line ->
-                    val parts = line.split("||", limit = 2)
-                    if (parts.size == 2) BrowserBookmark(parts[0], parts[1]) else null
-                }
-            }.filterNot { it.url == bookmark.url }
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            val existing = bookmarkDao.getAllOnce().map { BrowserBookmark(it.title, it.url) }
+            val currentList = existing.ifEmpty { DesktopPreferencesState().bookmarks }
+                .filterNot { it.url == bookmark.url }
             val updated = (listOf(bookmark) + currentList).take(12)
-            prefs[Keys.BOOKMARKS_SERIALIZED] = updated.joinToString("\n") { "${it.title}||${it.url}" }
+            bookmarkDao.replaceAll(
+                updated.mapIndexed { idx, bm ->
+                    BookmarkEntity(url = bm.url, title = bm.title, sortOrder = idx)
+                }
+            )
         }
     }
 
     suspend fun saveNotepad(text: String, path: String) {
-        context.deskDroidDataStore.edit { prefs ->
-            prefs[Keys.NOTEPAD_TEXT] = text
-            prefs[Keys.NOTEPAD_PATH] = path
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            prefDao.upsertAll(
+                listOf(
+                    AppPreferenceEntity(PrefKeys.NOTEPAD_TEXT, text),
+                    AppPreferenceEntity(PrefKeys.NOTEPAD_PATH, path)
+                )
+            )
         }
     }
 
-    suspend fun setTrackpadSide(side: TrackpadSide) {
-        context.deskDroidDataStore.edit { it[Keys.TRACKPAD_SIDE] = side.name }
-    }
+    suspend fun setTrackpadSide(side: TrackpadSide) = upsertPref(PrefKeys.TRACKPAD_SIDE, side.name)
 
-    suspend fun setTrackpadSensitivity(value: Float) {
-        context.deskDroidDataStore.edit { it[Keys.TRACKPAD_SENSITIVITY] = value.coerceIn(0.8f, 3.2f) }
-    }
+    suspend fun setTrackpadSensitivity(value: Float) =
+        upsertPref(PrefKeys.TRACKPAD_SENSITIVITY, value.coerceIn(0.8f, 3.2f).toString())
 
-    suspend fun setFloatingMouseScale(scale: Float) {
-        context.deskDroidDataStore.edit { it[Keys.FLOATING_MOUSE_SCALE] = scale.coerceIn(0.65f, 1.65f) }
-    }
+    suspend fun setFloatingMouseScale(scale: Float) =
+        upsertPref(PrefKeys.FLOATING_MOUSE_SCALE, scale.coerceIn(0.65f, 1.65f).toString())
 
     suspend fun setFloatingMousePosition(xFraction: Float, yFraction: Float) {
-        context.deskDroidDataStore.edit { prefs ->
-            prefs[Keys.FLOATING_MOUSE_POS_X] = xFraction.coerceIn(0f, 1f)
-            prefs[Keys.FLOATING_MOUSE_POS_Y] = yFraction.coerceIn(0f, 1f)
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            prefDao.upsertAll(
+                listOf(
+                    AppPreferenceEntity(PrefKeys.FLOATING_MOUSE_POS_X, xFraction.coerceIn(0f, 1f).toString()),
+                    AppPreferenceEntity(PrefKeys.FLOATING_MOUSE_POS_Y, yFraction.coerceIn(0f, 1f).toString())
+                )
+            )
         }
     }
 
-    suspend fun setFloatingMouseLocked(locked: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.FLOATING_MOUSE_LOCKED] = locked }
-    }
-
-    suspend fun setFloatingMouseVisible(visible: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.FLOATING_MOUSE_VISIBLE] = visible }
-    }
-
-    suspend fun setScrollInactiveWindows(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.SCROLL_INACTIVE_WINDOWS] = enabled }
-    }
-
-    suspend fun setSwapMouseButtons(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.SWAP_MOUSE_BUTTONS] = enabled }
-    }
-
-    suspend fun setEnhancePointerPrecision(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.ENHANCE_POINTER_PRECISION] = enabled }
-    }
-
-    suspend fun setStrictMouseOnlyMode(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.STRICT_MOUSE_ONLY_MODE] = enabled }
-    }
-
-    suspend fun setSnapCursorToDefaultButton(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.SNAP_CURSOR_DEFAULT_BTN] = enabled }
-    }
-
-    suspend fun setShowPointerTrails(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.SHOW_POINTER_TRAILS] = enabled }
-    }
-
-    suspend fun setOrientationPreference(pref: OrientationPreference) {
-        context.deskDroidDataStore.edit { it[Keys.ORIENTATION_PREF] = pref.name }
-    }
-
-    suspend fun setWallpaperVariant(variant: Int) {
-        context.deskDroidDataStore.edit { it[Keys.WALLPAPER_VARIANT] = variant }
-    }
-
-    suspend fun setStrictLockOnStart(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.STRICT_LOCK_ON_START] = enabled }
-    }
-
-    suspend fun setInsideOnlyMode(enabled: Boolean) {
-        context.deskDroidDataStore.edit {
-            it[Keys.INSIDE_ONLY_MODE] = enabled
-            it[Keys.APP_LAUNCH_UNLOCKED_V2] = true
-        }
-    }
-
-    suspend fun setRequireMandatoryLockGate(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.REQUIRE_MANDATORY_LOCK_GATE] = enabled }
-    }
-
-    suspend fun setNightLightEnabled(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.NIGHT_LIGHT_ENABLED] = enabled }
-    }
-
-    suspend fun setIconSize(size: DesktopIconSize) {
-        context.deskDroidDataStore.edit { it[Keys.ICON_SIZE] = size.name }
-    }
-
-    suspend fun setPcUserName(name: String) {
-        context.deskDroidDataStore.edit { it[Keys.PC_USER_NAME] = name.ifBlank { "Admin PC" } }
-    }
-
-    suspend fun setShutdownPin(pin: String) {
-        context.deskDroidDataStore.edit { it[Keys.SHUTDOWN_PIN] = pin.trim() }
-    }
+    suspend fun setFloatingMouseLocked(locked: Boolean) = upsertPref(PrefKeys.FLOATING_MOUSE_LOCKED, locked.toString())
+    suspend fun setFloatingMouseVisible(visible: Boolean) = upsertPref(PrefKeys.FLOATING_MOUSE_VISIBLE, visible.toString())
+    suspend fun setScrollInactiveWindows(enabled: Boolean) = upsertPref(PrefKeys.SCROLL_INACTIVE_WINDOWS, enabled.toString())
+    suspend fun setSwapMouseButtons(enabled: Boolean) = upsertPref(PrefKeys.SWAP_MOUSE_BUTTONS, enabled.toString())
+    suspend fun setEnhancePointerPrecision(enabled: Boolean) = upsertPref(PrefKeys.ENHANCE_POINTER_PRECISION, enabled.toString())
+    suspend fun setStrictMouseOnlyMode(enabled: Boolean) = upsertPref(PrefKeys.STRICT_MOUSE_ONLY_MODE, enabled.toString())
+    suspend fun setSnapCursorToDefaultButton(enabled: Boolean) = upsertPref(PrefKeys.SNAP_CURSOR_DEFAULT_BTN, enabled.toString())
+    suspend fun setShowPointerTrails(enabled: Boolean) = upsertPref(PrefKeys.SHOW_POINTER_TRAILS, enabled.toString())
+    suspend fun setOrientationPreference(pref: OrientationPreference) = upsertPref(PrefKeys.ORIENTATION_PREF, pref.name)
+    suspend fun setWallpaperVariant(variant: Int) = upsertPref(PrefKeys.WALLPAPER_VARIANT, variant.toString())
+    suspend fun setStrictLockOnStart(enabled: Boolean) = upsertPref(PrefKeys.STRICT_LOCK_ON_START, enabled.toString())
+    suspend fun setInsideOnlyMode(enabled: Boolean) = upsertPref(PrefKeys.INSIDE_ONLY_MODE, enabled.toString())
+    suspend fun setRequireMandatoryLockGate(enabled: Boolean) = upsertPref(PrefKeys.REQUIRE_MANDATORY_LOCK_GATE, enabled.toString())
+    suspend fun setHasCompletedStorageOobe(completed: Boolean) = upsertPref(PrefKeys.HAS_COMPLETED_STORAGE_OOBE, completed.toString())
+    suspend fun setNightLightEnabled(enabled: Boolean) = upsertPref(PrefKeys.NIGHT_LIGHT_ENABLED, enabled.toString())
+    suspend fun setIconSize(size: DesktopIconSize) = upsertPref(PrefKeys.ICON_SIZE, size.name)
+    suspend fun setPcUserName(name: String) = upsertPref(PrefKeys.PC_USER_NAME, name.ifBlank { "Admin PC" })
+    suspend fun setShutdownPin(pin: String) = upsertPref(PrefKeys.SHUTDOWN_PIN, pin.trim())
 
     suspend fun saveClipboardEntries(entries: List<ClipboardEntry>) {
-        context.deskDroidDataStore.edit { prefs ->
-            prefs[Keys.CLIPBOARD_SERIALIZED] = entries.take(25).joinToString("\n") { entry ->
-                val encodedText = entry.text.replace("\n", "\\n").replace("||", " | ")
-                "${entry.id}||${entry.timestamp}||${entry.isPinned}||$encodedText"
-            }
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            clipDao.replaceAll(
+                entries.take(25).map { ClipboardEntryEntity(it.id, it.text, it.timestamp, it.isPinned) }
+            )
         }
     }
 
     suspend fun saveClockAlarms(alarms: List<ClockAlarmItem>) {
-        context.deskDroidDataStore.edit { prefs ->
-            prefs[Keys.ALARMS_SERIALIZED] = alarms.joinToString("\n") { alarm ->
-                val cleanLabel = alarm.label.replace("\n", " ").replace("||", " ")
-                "${alarm.id}||${alarm.hour}||${alarm.minute}||${alarm.isEnabled}||$cleanLabel"
-            }
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            alarmDao.replaceAll(
+                alarms.map { ClockAlarmEntity(it.id, it.hour, it.minute, it.label, it.isEnabled) }
+            )
         }
     }
 
     suspend fun saveCalendarEvents(events: List<CalendarEventItem>) {
-        context.deskDroidDataStore.edit { prefs ->
-            prefs[Keys.CALENDAR_EVENTS_SERIALIZED] = events.joinToString("\n") { ev ->
-                val cleanTitle = ev.title.replace("\n", " ").replace("||", " ")
-                val cleanTime = ev.timeLabel.replace("\n", " ").replace("||", " ")
-                "${ev.id}||${ev.dateKey}||$cleanTime||$cleanTitle"
-            }
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            calendarDao.replaceAll(
+                events.map { CalendarEventEntity(it.id, it.dateKey, it.title, it.timeLabel) }
+            )
         }
     }
 
-    suspend fun setShowBatteryPercentage(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.SHOW_BATTERY_PCT] = enabled }
-    }
-
-    suspend fun setTaskbarLeftAligned(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.TASKBAR_LEFT_ALIGNED] = enabled }
-    }
-
-    suspend fun setShowQuickShortcutBar(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.SHOW_QUICK_SHORTCUT_BAR] = enabled }
-    }
-
-    suspend fun setEnableWin11Sounds(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.ENABLE_WIN11_SOUNDS] = enabled }
-    }
+    suspend fun setShowBatteryPercentage(enabled: Boolean) = upsertPref(PrefKeys.SHOW_BATTERY_PCT, enabled.toString())
+    suspend fun setTaskbarLeftAligned(enabled: Boolean) = upsertPref(PrefKeys.TASKBAR_LEFT_ALIGNED, enabled.toString())
+    suspend fun setShowQuickShortcutBar(enabled: Boolean) = upsertPref(PrefKeys.SHOW_QUICK_SHORTCUT_BAR, enabled.toString())
+    suspend fun setEnableWin11Sounds(enabled: Boolean) = upsertPref(PrefKeys.ENABLE_WIN11_SOUNDS, enabled.toString())
 
     suspend fun saveGroupPolicy(policy: GroupPolicyState) {
-        context.deskDroidDataStore.edit { prefs ->
-            prefs[Keys.GROUP_POLICY_SERIALIZED] = listOf(
-                policy.allowRunDialog,
-                policy.allowTerminal,
-                policy.allowTaskbarCustomization,
-                policy.requireVaultPin,
-                policy.allowFileDelete,
-                policy.allowZipArchive,
-                policy.allowGlobalFileIndex
-            ).joinToString("|")
+        val serialized = listOf(
+            policy.allowRunDialog,
+            policy.allowTerminal,
+            policy.allowTaskbarCustomization,
+            policy.requireVaultPin,
+            policy.allowFileDelete,
+            policy.allowZipArchive,
+            policy.allowGlobalFileIndex
+        ).joinToString("|")
+        upsertPref(PrefKeys.GROUP_POLICY_SERIALIZED, serialized)
+    }
+
+    suspend fun setVaultPinHash(hash: String) = upsertPref(PrefKeys.VAULT_PIN_HASH, hash)
+    suspend fun setAccentPreset(preset: Win11AccentPreset) = upsertPref(PrefKeys.ACCENT_PRESET, preset.name)
+    suspend fun setWheelScrollLines(lines: Int) = upsertPref(PrefKeys.WHEEL_SCROLL_LINES, lines.coerceIn(1, 8).toString())
+    suspend fun setUse24HourClock(enabled: Boolean) = upsertPref(PrefKeys.USE_24_HOUR_CLOCK, enabled.toString())
+    suspend fun setTopEdgeSystemShadeEnabled(enabled: Boolean) = upsertPref(PrefKeys.TOP_EDGE_SYSTEM_SHADE, enabled.toString())
+    suspend fun setShowWidgetsOnTaskbar(enabled: Boolean) = upsertPref(PrefKeys.SHOW_WIDGETS_ON_TASKBAR, enabled.toString())
+    suspend fun setShowTaskViewOnTaskbar(enabled: Boolean) = upsertPref(PrefKeys.SHOW_TASK_VIEW_ON_TASKBAR, enabled.toString())
+
+    suspend fun setPerAppLaunchOverride(packageName: String, preference: AppRoutePreference) {
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            val raw = prefDao.getByKey(PrefKeys.PER_APP_LAUNCH_OVERRIDES)?.value
+            val current = decodeAppLaunchOverrides(raw).toMutableMap()
+            if (preference == AppRoutePreference.AUTO) current.remove(packageName) else current[packageName] = preference
+            prefDao.upsert(
+                AppPreferenceEntity(
+                    PrefKeys.PER_APP_LAUNCH_OVERRIDES,
+                    current.entries.joinToString("\n") { "${it.key}||${it.value.name}" }
+                )
+            )
         }
     }
 
-    suspend fun setVaultPinHash(hash: String) {
-        context.deskDroidDataStore.edit { it[Keys.VAULT_PIN_HASH] = hash }
+    suspend fun setIsDarkTheme(isDark: Boolean) = upsertPref(PrefKeys.IS_DARK_THEME, isDark.toString())
+    suspend fun setAutoArrangeDesktopIcons(enabled: Boolean) = upsertPref(PrefKeys.AUTO_ARRANGE_DESKTOP_ICONS, enabled.toString())
+    suspend fun setAlignDesktopIconsToGrid(enabled: Boolean) = upsertPref(PrefKeys.ALIGN_DESKTOP_ICONS_TO_GRID, enabled.toString())
+
+    suspend fun saveDesktopIconGridPositions(positions: Map<String, DesktopGridSlot>) {
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            workspaceDao.replaceGridSlots(
+                positions.entries.map { (id, slot) ->
+                    DesktopGridSlotEntity(id, slot.col.coerceAtLeast(0), slot.row.coerceAtLeast(0))
+                }
+            )
+        }
     }
 
-    suspend fun setAccentPreset(preset: Win11AccentPreset) {
-        context.deskDroidDataStore.edit { it[Keys.ACCENT_PRESET] = preset.name }
+    suspend fun saveStickyNotes(notes: List<StickyNoteItem>) {
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            stickyDao.replaceAll(
+                notes.map {
+                    StickyNoteEntity(it.id, it.title, it.content, it.color.name, it.isPinnedToDesktop, it.updatedAt)
+                }
+            )
+        }
     }
 
-    suspend fun setWheelScrollLines(lines: Int) {
-        context.deskDroidDataStore.edit { it[Keys.WHEEL_SCROLL_LINES] = lines.coerceIn(1, 8) }
+    suspend fun saveFocusTasks(tasks: List<FocusTaskItem>) {
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            focusDao.replaceAll(
+                tasks.mapIndexed { idx, t -> FocusTaskEntity(t.id, t.title, t.isDone, idx) }
+            )
+        }
     }
 
-    suspend fun setUse24HourClock(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.USE_24_HOUR_CLOCK] = enabled }
-    }
+    suspend fun setFocusCompletedToday(count: Int) =
+        upsertPref(PrefKeys.FOCUS_COMPLETED_TODAY, count.coerceAtLeast(0).toString())
 
-    suspend fun setTopEdgeSystemShadeEnabled(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.TOP_EDGE_SYSTEM_SHADE] = enabled }
-    }
+    suspend fun setTerminalFontSizeSp(sizeSp: Float) =
+        upsertPref(PrefKeys.TERMINAL_FONT_SIZE_SP, sizeSp.coerceIn(8.5f, 18.0f).toString())
 
-    suspend fun setShowWidgetsOnTaskbar(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.SHOW_WIDGETS_ON_TASKBAR] = enabled }
-    }
-
-    suspend fun setShowTaskViewOnTaskbar(enabled: Boolean) {
-        context.deskDroidDataStore.edit { it[Keys.SHOW_TASK_VIEW_ON_TASKBAR] = enabled }
-    }
-
-    suspend fun setPerAppLaunchOverride(packageName: String, preference: AppRoutePreference) {
-        context.deskDroidDataStore.edit { prefs ->
-            val current = decodeAppLaunchOverrides(prefs[Keys.PER_APP_LAUNCH_OVERRIDES]).toMutableMap()
-            if (preference == AppRoutePreference.AUTO) {
-                current.remove(packageName)
-            } else {
-                current[packageName] = preference
+    // Editor Tabs Persistence (Notepad + DeskCode)
+    suspend fun loadNotepadTabs(): Pair<List<NotepadTabItem>, String> {
+        ensureMigrated()
+        return withContext(Dispatchers.IO) {
+            val rows = editorDao.getByKindOnce(PrefKeys.EDITOR_KIND_NOTEPAD)
+            val tabs = rows.map {
+                NotepadTabItem(
+                    id = it.id,
+                    title = it.title,
+                    filePath = it.filePath,
+                    content = it.content,
+                    isDirty = it.isDirty
+                )
             }
-            prefs[Keys.PER_APP_LAUNCH_OVERRIDES] = current.entries.joinToString("\n") { "${it.key}||${it.value.name}" }
+            val activeId = rows.firstOrNull { it.isActive }?.id ?: tabs.firstOrNull()?.id.orEmpty()
+            tabs to activeId
+        }
+    }
+
+    suspend fun saveNotepadTabs(tabs: List<NotepadTabItem>, activeId: String) {
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            editorDao.replaceByKind(
+                PrefKeys.EDITOR_KIND_NOTEPAD,
+                tabs.mapIndexed { idx, tab ->
+                    EditorTabEntity(
+                        id = tab.id,
+                        editorKind = PrefKeys.EDITOR_KIND_NOTEPAD,
+                        title = tab.title,
+                        filePath = tab.filePath,
+                        content = tab.content,
+                        language = "text",
+                        isDirty = tab.isDirty,
+                        isActive = tab.id == activeId,
+                        sortOrder = idx
+                    )
+                }
+            )
+        }
+    }
+
+    suspend fun loadCodeEditorTabs(): Pair<List<CodeEditorTabItem>, String> {
+        ensureMigrated()
+        return withContext(Dispatchers.IO) {
+            val rows = editorDao.getByKindOnce(PrefKeys.EDITOR_KIND_CODE)
+            val tabs = rows.map {
+                CodeEditorTabItem(
+                    id = it.id,
+                    title = it.title,
+                    filePath = it.filePath,
+                    content = it.content,
+                    language = it.language,
+                    isDirty = it.isDirty
+                )
+            }
+            val activeId = rows.firstOrNull { it.isActive }?.id ?: tabs.firstOrNull()?.id.orEmpty()
+            tabs to activeId
+        }
+    }
+
+    suspend fun saveCodeEditorTabs(tabs: List<CodeEditorTabItem>, activeId: String) {
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            editorDao.replaceByKind(
+                PrefKeys.EDITOR_KIND_CODE,
+                tabs.mapIndexed { idx, tab ->
+                    EditorTabEntity(
+                        id = tab.id,
+                        editorKind = PrefKeys.EDITOR_KIND_CODE,
+                        title = tab.title,
+                        filePath = tab.filePath,
+                        content = tab.content,
+                        language = tab.language,
+                        isDirty = tab.isDirty,
+                        isActive = tab.id == activeId,
+                        sortOrder = idx
+                    )
+                }
+            )
+        }
+    }
+
+    // Windows Terminal Tabs + Scrollback + Command History Persistence
+    suspend fun loadTerminalTabs(): Pair<List<TerminalTabEntity>, String> {
+        ensureMigrated()
+        return withContext(Dispatchers.IO) {
+            val rows = terminalDao.getTabsOnce()
+            val activeId = rows.firstOrNull { it.isActive }?.id ?: rows.firstOrNull()?.id.orEmpty()
+            rows to activeId
+        }
+    }
+
+    suspend fun saveTerminalTabs(tabs: List<TerminalTabSession>, activeId: String) {
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            terminalDao.replaceTabs(
+                tabs.mapIndexed { idx, tab ->
+                    TerminalTabEntity(
+                        id = tab.id,
+                        title = tab.title,
+                        profileName = tab.profile.name,
+                        cwd = tab.cwd,
+                        displayCwd = tab.displayCwd,
+                        promptLabel = tab.promptLabel,
+                        serializedLines = serializeAnsiLines(tab.lines.takeLast(120)),
+                        isActive = tab.id == activeId,
+                        sortOrder = idx
+                    )
+                }
+            )
+        }
+    }
+
+    suspend fun loadTerminalHistory(): List<String> {
+        ensureMigrated()
+        return withContext(Dispatchers.IO) {
+            terminalDao.getHistoryCommandsOnce()
+        }
+    }
+
+    suspend fun recordTerminalHistory(command: String) {
+        val clean = command.trim()
+        if (clean.isEmpty()) return
+        ensureMigrated()
+        withContext(Dispatchers.IO) {
+            terminalDao.insertHistory(
+                TerminalHistoryEntity(command = clean, executedAt = System.currentTimeMillis())
+            )
+            terminalDao.trimOldHistory()
+        }
+    }
+
+    companion object {
+        fun serializeAnsiLines(lines: List<AnsiTerminalLine>): String {
+            val arr = JSONArray()
+            lines.forEach { line ->
+                val obj = JSONObject()
+                obj.put("id", line.id)
+                obj.put("raw", line.rawText)
+                obj.put("ts", line.timestamp)
+                val spansArr = JSONArray()
+                line.spans.forEach { sp ->
+                    val sObj = JSONObject()
+                    sObj.put("t", sp.text)
+                    sp.fgColorArgb?.let { sObj.put("fg", it) }
+                    sp.bgColorArgb?.let { sObj.put("bg", it) }
+                    if (sp.isBold) sObj.put("b", true)
+                    if (sp.isItalic) sObj.put("i", true)
+                    if (sp.isUnderline) sObj.put("u", true)
+                    if (sp.isDim) sObj.put("d", true)
+                    sp.linkUrl?.let { sObj.put("lnk", it) }
+                    spansArr.put(sObj)
+                }
+                obj.put("sp", spansArr)
+                arr.put(obj)
+            }
+            return arr.toString()
+        }
+
+        fun deserializeAnsiLines(json: String): List<AnsiTerminalLine> {
+            if (json.isBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(json)
+                val out = ArrayList<AnsiTerminalLine>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val id = obj.optString("id", UUID.randomUUID().toString())
+                    val raw = obj.optString("raw", "")
+                    val ts = obj.optLong("ts", System.currentTimeMillis())
+                    val spArr = obj.optJSONArray("sp")
+                    val spans = if (spArr != null) {
+                        buildList(spArr.length()) {
+                            for (j in 0 until spArr.length()) {
+                                val sObj = spArr.getJSONObject(j)
+                                add(
+                                    AnsiSpan(
+                                        text = sObj.optString("t", ""),
+                                        fgColorArgb = if (sObj.has("fg")) sObj.getLong("fg") else null,
+                                        bgColorArgb = if (sObj.has("bg")) sObj.getLong("bg") else null,
+                                        isBold = sObj.optBoolean("b", false),
+                                        isItalic = sObj.optBoolean("i", false),
+                                        isUnderline = sObj.optBoolean("u", false),
+                                        isDim = sObj.optBoolean("d", false),
+                                        linkUrl = if (sObj.has("lnk")) sObj.getString("lnk") else null
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        listOf(AnsiSpan(raw))
+                    }
+                    out.add(AnsiTerminalLine(id = id, spans = spans, rawText = raw, timestamp = ts))
+                }
+                out
+            }.getOrDefault(emptyList())
         }
     }
 
@@ -506,6 +1088,53 @@ class DesktopPreferencesRepository(private val context: Context) {
                     path = p[2],
                     isDirectory = isDir,
                     category = cat
+                )
+            } else null
+        }
+    }
+
+    private fun decodeGridPositions(raw: String?): Map<String, DesktopGridSlot> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val result = linkedMapOf<String, DesktopGridSlot>()
+        raw.split("\n").forEach { line ->
+            val p = line.split("||", limit = 3)
+            if (p.size == 3) {
+                val col = p[1].toIntOrNull()
+                val row = p[2].toIntOrNull()
+                if (p[0].isNotBlank() && col != null && row != null) {
+                    result[p[0]] = DesktopGridSlot(col.coerceAtLeast(0), row.coerceAtLeast(0))
+                }
+            }
+        }
+        return result
+    }
+
+    private fun decodeStickyNotes(raw: String?): List<StickyNoteItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split("\n").mapNotNull { line ->
+            val p = line.split("||", limit = 6)
+            if (p.size == 6) {
+                StickyNoteItem(
+                    id = p[0],
+                    title = p[1],
+                    color = runCatching { StickyNoteColor.valueOf(p[2]) }.getOrDefault(StickyNoteColor.YELLOW),
+                    isPinnedToDesktop = p[3].toBooleanStrictOrNull() ?: false,
+                    updatedAt = p[4].toLongOrNull() ?: 0L,
+                    content = p[5].replace("\\n", "\n")
+                )
+            } else null
+        }
+    }
+
+    private fun decodeFocusTasks(raw: String?): List<FocusTaskItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split("\n").mapNotNull { line ->
+            val p = line.split("||", limit = 3)
+            if (p.size == 3) {
+                FocusTaskItem(
+                    id = p[0],
+                    isDone = p[1].toBooleanStrictOrNull() ?: false,
+                    title = p[2]
                 )
             } else null
         }

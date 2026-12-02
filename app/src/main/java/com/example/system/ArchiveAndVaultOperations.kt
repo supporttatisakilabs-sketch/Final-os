@@ -71,6 +71,59 @@ object ArchiveAndVaultOperations {
         finalZip
     }
 
+    fun compressMultipleToZip(sourceFiles: List<File>, outputZipFile: File): Result<File> = runCatching {
+        val validSources = sourceFiles.filter { it.exists() }
+        require(validSources.isNotEmpty()) { "No valid source files selected for compression" }
+        outputZipFile.parentFile?.mkdirs()
+        val finalZip = if (outputZipFile.exists()) {
+            val base = outputZipFile.nameWithoutExtension
+            File(outputZipFile.parentFile, "${base}_${System.currentTimeMillis() % 10000}.zip")
+        } else {
+            outputZipFile
+        }
+        val addedEntries = HashSet<String>()
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(finalZip))).use { zos ->
+            for (src in validSources) {
+                if (src.isDirectory) {
+                    val basePrefix = src.name
+                    val children = src.walkTopDown().toList()
+                    if (children.size <= 1) {
+                        val entryName = "$basePrefix/"
+                        if (addedEntries.add(entryName)) {
+                            zos.putNextEntry(ZipEntry(entryName))
+                            zos.closeEntry()
+                        }
+                    } else {
+                        for (node in children) {
+                            val rel = node.relativeTo(src).invariantSeparatorsPath
+                            val entryName = if (rel.isEmpty()) "$basePrefix/" else "$basePrefix/$rel" + if (node.isDirectory) "/" else ""
+                            if (!addedEntries.add(entryName)) continue
+                            zos.putNextEntry(ZipEntry(entryName))
+                            if (!node.isDirectory) {
+                                BufferedInputStream(FileInputStream(node)).use { bis ->
+                                    bis.copyTo(zos, 8192)
+                                }
+                            }
+                            zos.closeEntry()
+                        }
+                    }
+                } else {
+                    var entryName = src.name
+                    if (!addedEntries.add(entryName)) {
+                        entryName = "${src.nameWithoutExtension}_${addedEntries.size}.${src.extension}"
+                        addedEntries.add(entryName)
+                    }
+                    zos.putNextEntry(ZipEntry(entryName))
+                    BufferedInputStream(FileInputStream(src)).use { bis ->
+                        bis.copyTo(zos, 8192)
+                    }
+                    zos.closeEntry()
+                }
+            }
+        }
+        finalZip
+    }
+
     fun extractZipArchive(zipFile: File, destDir: File): Result<File> = runCatching {
         require(zipFile.exists() && zipFile.isFile) { "ZIP archive not found" }
         val targetFolder = File(destDir, zipFile.nameWithoutExtension.ifBlank { "Extracted" })

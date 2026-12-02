@@ -185,9 +185,14 @@ class ExampleUnitTest {
         )
         assertTrue(scheduler.dispatched[2].downTimeMs > scheduler.dispatched[1].eventTimeMs)
 
-        // 3. Left paddle hold + simultaneous sensor movement sends DOWN -> MOVE -> UP on same downTime
+        // 3. Left paddle hold + simultaneous sensor movement over a window sends DOWN -> MOVE -> UP on same downTime
         scheduler.dispatched.clear()
         fakeTimeMs = 3000L
+        mouse.registerWindowRegion(
+            1,
+            Rect(200f, 300f, 800f, 900f),
+            RightClickTarget.WindowFrame("w_drag", DesktopAppType.NOTEPAD, "Notepad")
+        )
         mouse.beginLeftPress(null)
         fakeTimeMs = 3015L
         mouse.moveBy(Offset(45f, 30f), 1.0f, null)
@@ -202,6 +207,19 @@ class ExampleUnitTest {
         val dragDown = scheduler.dispatched[0].downTimeMs
         assertTrue(scheduler.dispatched.all { it.downTimeMs == dragDown })
         assertEquals(Offset(365f, 510f), scheduler.dispatched[1].windowPos)
+
+        // 3b. Left paddle hold + movement on empty desktop wallpaper activates smooth marquee box selection
+        mouse.unregisterWindowRegion("w_drag")
+        mouse.snapCursorTo(Offset(150f, 200f))
+        mouse.beginLeftPress(null)
+        assertTrue(mouse.isDesktopMarqueeActive)
+        mouse.moveBy(Offset(120f, 90f), 1.0f, null)
+        val marquee = mouse.marqueeSelectionRect
+        assertNotNull(marquee)
+        assertEquals(120f, marquee!!.width, 0.1f)
+        assertEquals(90f, marquee.height, 0.1f)
+        mouse.endLeftPress(null)
+        assertFalse(mouse.isDesktopMarqueeActive)
 
         // 4. Reset overlay interaction clears held state, trackpad bounds, and emits ACTION_CANCEL cleanly
         scheduler.dispatched.clear()
@@ -264,12 +282,29 @@ class ExampleUnitTest {
         assertEquals("w_term", middleWinId)
         assertFalse(mouse.isAutoScrollMode)
 
-        // Pointer trails accumulate & clear cleanly
+        // Pointer trails accumulate when enabled & clear cleanly
+        mouse.showPointerTrailsEnabled = true
         mouse.moveBy(Offset(20f, 10f), 1f, null)
         mouse.moveBy(Offset(20f, 10f), 1f, null)
         assertTrue(mouse.cursorTrailPoints.isNotEmpty())
         mouse.clearCursorTrails()
         assertTrue(mouse.cursorTrailPoints.isEmpty())
+
+        // Explorer marquee box select & edge auto-scroll
+        mouse.explorerContentBounds = Rect(100f, 200f, 800f, 700f)
+        mouse.registerWindowRegion(
+            20,
+            Rect(100f, 150f, 800f, 700f),
+            RightClickTarget.WindowFrame("w_exp", DesktopAppType.FILE_EXPLORER, "File Explorer")
+        )
+        mouse.snapCursorTo(Offset(300f, 350f))
+        mouse.beginLeftPress(null)
+        assertTrue(mouse.isExplorerMarqueeActive)
+        mouse.moveBy(Offset(0f, 335f), 1f, null) // near bottom edge -> positive auto-scroll
+        assertTrue(mouse.explorerAutoScrollDelta > 0f)
+        mouse.endLeftPress(null)
+        assertFalse(mouse.isExplorerMarqueeActive)
+        assertEquals(0f, mouse.explorerAutoScrollDelta, 0.01f)
 
         // Right-click over Start button bounds takes priority over TaskbarArea for Win+X Quick Link menu
         mouse.updateStartButtonBounds(Rect(360f, 1825f, 405f, 1915f))

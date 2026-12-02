@@ -93,6 +93,7 @@ import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.GlassBorder
 import com.example.ui.theme.IceWhite
+import com.example.ui.theme.LocalWin11Palette
 import com.example.ui.theme.ObsidianDeep
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.WinControlFill
@@ -115,11 +116,12 @@ fun SystemMonitorWindow(
         (telemetry.storageUsedGb / telemetry.storageTotalGb).coerceIn(0f, 1f)
     } else 0f
 
+    val pal = LocalWin11Palette.current
     Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianSurface)
+            .background(pal.windowSurface)
             .verticalScroll(rememberScrollState())
             .padding(14.dp)
     ) {
@@ -129,8 +131,8 @@ fun SystemMonitorWindow(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column {
-                Text(telemetry.deviceModel, style = MaterialTheme.typography.titleMedium, color = IceWhite)
-                Text(telemetry.androidVersion, style = MaterialTheme.typography.labelSmall, color = CyanAccent)
+                Text(telemetry.deviceModel, style = MaterialTheme.typography.titleMedium, color = pal.textPrimary)
+                Text(telemetry.androidVersion, style = MaterialTheme.typography.labelSmall, color = pal.accent)
             }
             Win11FluentButton(
                 text = "Permissions",
@@ -161,8 +163,8 @@ fun SystemMonitorWindow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
-                .background(WinControlFill)
-                .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+                .background(pal.controlFill)
+                .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
                 .padding(12.dp)
         ) {
             SpecRow("OS Edition", "DeskDroid OS • Windows 11 Pro")
@@ -185,12 +187,13 @@ private fun TelemetryCard(
     accent: Color,
     icon: androidx.compose.ui.graphics.vector.ImageVector
 ) {
+    val pal = LocalWin11Palette.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .background(WinControlFill)
-            .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+            .background(pal.controlFill)
+            .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
             .padding(12.dp)
     ) {
         Row(
@@ -201,7 +204,7 @@ private fun TelemetryCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(title, style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                Text(title, style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
             }
             Text(value, style = MaterialTheme.typography.labelSmall, color = accent)
         }
@@ -209,7 +212,7 @@ private fun TelemetryCard(
         LinearProgressIndicator(
             progress = { progress },
             color = accent,
-            trackColor = Color(0xFF1A1A1A),
+            trackColor = pal.subtleFill,
             modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
         )
     }
@@ -217,12 +220,13 @@ private fun TelemetryCard(
 
 @Composable
 private fun SpecRow(label: String, value: String) {
+    val pal = LocalWin11Palette.current
     Row(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = CoolGray)
-        Text(value, style = MaterialTheme.typography.labelSmall, color = IceWhite)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
+        Text(value, style = MaterialTheme.typography.labelSmall, color = pal.textPrimary)
     }
 }
 
@@ -235,12 +239,13 @@ fun PermissionsHubWindow(
     onRefresh: () -> Unit
 ) {
     val context = LocalContext.current
+    val pal = LocalWin11Palette.current
     var showAdbDialog by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianSurface)
+            .background(pal.windowSurface)
             .padding(12.dp)
     ) {
         Row(
@@ -249,11 +254,11 @@ fun PermissionsHubWindow(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("System Permissions & Lock Control", style = MaterialTheme.typography.titleMedium, color = IceWhite)
+                Text("System Permissions & Lock Control", style = MaterialTheme.typography.titleMedium, color = pal.textPrimary)
                 Text(
                     "Releases pinning lock automatically and opens real phone permissions & settings.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = CoolGray
+                    color = pal.textSecondary
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -284,10 +289,10 @@ fun PermissionsHubWindow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(6.dp))
-                        .background(WinControlFill)
+                        .background(pal.controlFill)
                         .border(
                             1.dp,
-                            if (item.isCritical && !item.isGranted) AmberWarning.copy(alpha = 0.5f) else GlassBorder,
+                            if (item.isCritical && !item.isGranted) AmberWarning.copy(alpha = 0.5f) else pal.glassBorder,
                             RoundedCornerShape(6.dp)
                         )
                         .padding(10.dp)
@@ -300,8 +305,8 @@ fun PermissionsHubWindow(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(item.title, style = MaterialTheme.typography.titleSmall, color = IceWhite)
-                        Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = CoolGray)
+                        Text(item.title, style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
+                        Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Win11FluentButton(
@@ -393,6 +398,7 @@ fun SettingsWindow(
     requestedTab: Int? = null,
     onConsumeRequestedTab: () -> Unit = {},
     onWallpaperChange: (Int) -> Unit,
+    onDarkThemeChange: (Boolean) -> Unit = {},
     onAccentPresetChange: (Win11AccentPreset) -> Unit = {},
     onOrientationChange: (OrientationPreference) -> Unit,
     onNightLightChange: (Boolean) -> Unit,
@@ -469,10 +475,11 @@ fun SettingsWindow(
         }
     }
 
+    val pal = LocalWin11Palette.current
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianSurface)
+            .background(pal.windowSurface)
             .testTag("win11_settings_window")
     ) {
         // Left Win11 Settings Navigation Rail
@@ -481,7 +488,7 @@ fun SettingsWindow(
             modifier = Modifier
                 .width(184.dp)
                 .fillMaxHeight()
-                .background(WinSubtleFill)
+                .background(pal.subtleFill)
                 .padding(8.dp)
         ) {
             // User Header Card
@@ -504,8 +511,8 @@ fun SettingsWindow(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(preferences.pcUserName, style = MaterialTheme.typography.titleSmall, color = IceWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Local Administrator", style = MaterialTheme.typography.labelSmall, color = CoolGray, maxLines = 1)
+                    Text(preferences.pcUserName, style = MaterialTheme.typography.titleSmall, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Local Administrator", style = MaterialTheme.typography.labelSmall, color = pal.textSecondary, maxLines = 1)
                 }
             }
 
@@ -531,7 +538,7 @@ fun SettingsWindow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(4.dp))
-                            .background(if (active) WinControlFill else Color.Transparent)
+                            .background(if (active) pal.controlFill else Color.Transparent)
                             .clickable { selectedSection = cat.index }
                             .padding(horizontal = 8.dp, vertical = 8.dp)
                             .testTag("settings_nav_${cat.index}")
@@ -549,7 +556,7 @@ fun SettingsWindow(
                         Icon(
                             imageVector = cat.icon,
                             contentDescription = null,
-                            tint = if (active) accent else CoolGray,
+                            tint = if (active) accent else pal.textSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -557,7 +564,7 @@ fun SettingsWindow(
                             text = cat.title,
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = IceWhite,
+                            color = pal.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -566,7 +573,7 @@ fun SettingsWindow(
             }
         }
 
-        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(GlassBorder))
+        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(pal.glassBorder))
 
         // Right Content Pane
         Column(
@@ -578,7 +585,7 @@ fun SettingsWindow(
                 .padding(16.dp)
         ) {
             val activeCategory = categories.firstOrNull { it.index == selectedSection } ?: categories.first()
-            Text(activeCategory.title, style = MaterialTheme.typography.titleLarge, color = IceWhite)
+            Text(activeCategory.title, style = MaterialTheme.typography.titleLarge, color = pal.textPrimary)
 
             when (selectedSection) {
                 // 0: System
@@ -655,7 +662,7 @@ fun SettingsWindow(
                         Text(
                             text = "Pair external Bluetooth mice, keyboards, or audio accessories using the Android Bluetooth panel.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = CoolGray
+                            color = pal.textSecondary
                         )
                     }
 
@@ -707,7 +714,7 @@ fun SettingsWindow(
                         Text(
                             text = String.format(Locale.US, "Horizontal Position (X): %d%%", (preferences.floatingMouseXFraction * 100f).toInt()),
                             style = MaterialTheme.typography.titleSmall,
-                            color = IceWhite
+                            color = pal.textPrimary
                         )
                         Win11Slider(
                             value = preferences.floatingMouseXFraction,
@@ -720,7 +727,7 @@ fun SettingsWindow(
                         Text(
                             text = String.format(Locale.US, "Vertical Position (Y): %d%%", (preferences.floatingMouseYFraction * 100f).toInt()),
                             style = MaterialTheme.typography.titleSmall,
-                            color = IceWhite
+                            color = pal.textPrimary
                         )
                         Win11Slider(
                             value = preferences.floatingMouseYFraction,
@@ -733,7 +740,7 @@ fun SettingsWindow(
                         Text(
                             text = String.format(Locale.US, "Mouse Size: %.2fx", preferences.floatingMouseScale),
                             style = MaterialTheme.typography.titleSmall,
-                            color = IceWhite
+                            color = pal.textPrimary
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -759,7 +766,7 @@ fun SettingsWindow(
                     Text(
                         text = String.format(Locale.US, "Pointer Sensitivity: %.1fx", preferences.trackpadSensitivity),
                         style = MaterialTheme.typography.titleSmall,
-                        color = IceWhite
+                        color = pal.textPrimary
                     )
                     Win11Slider(
                         value = preferences.trackpadSensitivity,
@@ -771,7 +778,7 @@ fun SettingsWindow(
                     Text(
                         text = "Wheel Scroll Speed: ${preferences.wheelScrollLines} lines per notch",
                         style = MaterialTheme.typography.titleSmall,
-                        color = IceWhite
+                        color = pal.textPrimary
                     )
                     Win11Slider(
                         value = preferences.wheelScrollLines.toFloat(),
@@ -840,14 +847,32 @@ fun SettingsWindow(
                         Text(
                             text = "Opens Android's live Internet / Wi-Fi quick panel to switch SSIDs or mobile data.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = CoolGray
+                            color = pal.textSecondary
                         )
                     }
                 }
 
                 // 3: Personalization
                 3 -> {
-                    Text("Accent Color", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                    Text("Windows 11 Mica Theme Mode", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Win11PivotTab(
+                            selected = preferences.isDarkTheme,
+                            label = "Dark Mica",
+                            onClick = { onDarkThemeChange(true) },
+                            testTag = "settings_theme_dark",
+                            modifier = Modifier.weight(1f)
+                        )
+                        Win11PivotTab(
+                            selected = !preferences.isDarkTheme,
+                            label = "Light Mica",
+                            onClick = { onDarkThemeChange(false) },
+                            testTag = "settings_theme_light",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Text("Accent Color", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.horizontalScroll(rememberScrollState())
@@ -858,10 +883,10 @@ fun SettingsWindow(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(if (selected) WinControlFill else Color(0xFF1E1E1E))
+                                    .background(if (selected) pal.controlFill else pal.subtleFill)
                                     .border(
                                         width = if (selected) 1.5.dp else 1.dp,
-                                        color = if (selected) Color(preset.lightHex) else GlassBorder,
+                                        color = if (selected) Color(preset.lightHex) else pal.glassBorder,
                                         shape = RoundedCornerShape(6.dp)
                                     )
                                     .clickable { onAccentPresetChange(preset) }
@@ -875,12 +900,12 @@ fun SettingsWindow(
                                         .background(Color(preset.lightHex))
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(preset.label, style = MaterialTheme.typography.labelSmall, color = IceWhite)
+                                Text(preset.label, style = MaterialTheme.typography.labelSmall, color = pal.textPrimary)
                             }
                         }
                     }
 
-                    Text("Windows 11 Wallpaper", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                    Text("Windows 11 Wallpaper", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.horizontalScroll(rememberScrollState())
@@ -894,7 +919,7 @@ fun SettingsWindow(
                         }
                     }
 
-                    Text("Desktop Icon Size", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                    Text("Desktop Icon Size", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.horizontalScroll(rememberScrollState())
@@ -908,7 +933,7 @@ fun SettingsWindow(
                         }
                     }
 
-                    Text("Taskbar Items & Behavior", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                    Text("Taskbar Items & Behavior", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                     Win11ToggleRow(
                         title = "Show Widgets on Taskbar",
                         subtitle = "Displays the live CPU & Widgets tile on the left taskbar",
@@ -956,11 +981,11 @@ fun SettingsWindow(
                         onCheckedChange = onInsideOnlyToggle
                     )
 
-                    Text("Per-App Execution Mode", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                    Text("Per-App Execution Mode", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                     Text(
                         text = "Choose whether supported installed apps launch inside DeskDroid OS windows or open directly as native Android apps.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = CoolGray
+                        color = pal.textSecondary
                     )
 
                     Win11TextBox(
@@ -982,7 +1007,7 @@ fun SettingsWindow(
                     }
 
                     if (visibleApps.isEmpty()) {
-                        Text("No matching installed apps.", style = MaterialTheme.typography.bodySmall, color = CoolGray)
+                        Text("No matching installed apps.", style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             visibleApps.forEach { app ->
@@ -992,15 +1017,15 @@ fun SettingsWindow(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(WinControlFill)
-                                        .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+                                        .background(pal.controlFill)
+                                        .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
                                         .padding(horizontal = 10.dp, vertical = 8.dp)
                                 ) {
                                     DrawableAppIcon(drawable = app.icon, contentDescription = app.label, modifier = Modifier.size(26.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(app.label, style = MaterialTheme.typography.bodySmall, color = IceWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = CoolGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(app.label, style = MaterialTheme.typography.bodySmall, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(app.packageName, style = MaterialTheme.typography.labelSmall, color = pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1025,7 +1050,7 @@ fun SettingsWindow(
 
                 // 5: Accounts
                 5 -> {
-                    Text("PC Account Name", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                    Text("PC Account Name", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1045,11 +1070,11 @@ fun SettingsWindow(
                         )
                     }
 
-                    Text("Windows Hello / Sign-In & Shutdown PIN", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                    Text("Windows Hello / Sign-In & Shutdown PIN", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                     Text(
                         text = "Required on the Windows 11 Sign-In lock screen and before exiting DeskDroid OS.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = CoolGray
+                        color = pal.textSecondary
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1083,12 +1108,12 @@ fun SettingsWindow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(6.dp))
-                            .background(WinControlFill)
-                            .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+                            .background(pal.controlFill)
+                            .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
                             .padding(14.dp)
                     ) {
                         Text(timeFmt.format(Date()), style = MaterialTheme.typography.headlineMedium, color = accent, fontWeight = FontWeight.Bold)
-                        Text(dateStr, style = MaterialTheme.typography.bodySmall, color = CoolGray)
+                        Text(dateStr, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
                     }
 
                     Win11ToggleRow(
@@ -1108,7 +1133,7 @@ fun SettingsWindow(
 
                 // 7: Privacy & security
                 7 -> {
-                    Text("Live Android Integration Bridges", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                    Text("Live Android Integration Bridges", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
 
                     Win11ExpanderCard(
                         title = "Live Notification Mirroring",
@@ -1126,7 +1151,7 @@ fun SettingsWindow(
                         Text(
                             text = "Streams real Android app notifications into the Windows 11 Notification Center and updates the taskbar badge.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = CoolGray
+                            color = pal.textSecondary
                         )
                     }
 
@@ -1146,11 +1171,11 @@ fun SettingsWindow(
                         Text(
                             text = "Allows your DeskDroid mouse cursor and Control Center tiles to expand Android's real notification shade & quick settings.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = CoolGray
+                            color = pal.textSecondary
                         )
                     }
 
-                    Text("Kiosk Lock & System Policies", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                    Text("Kiosk Lock & System Policies", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                     Win11ToggleRow(
                         title = "Mandatory Boot Lock Gate",
                         subtitle = "Requires Default Home Launcher + Screen Pinning before unlocking desktop",
@@ -1188,7 +1213,7 @@ fun SettingsWindow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(WinControlFill)
+                            .background(pal.controlFill)
                             .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                             .padding(14.dp)
                     ) {
@@ -1196,8 +1221,8 @@ fun SettingsWindow(
                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(30.dp))
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
-                                Text("You're up to date", style = MaterialTheme.typography.titleMedium, color = IceWhite)
-                                Text(lastUpdateCheckTime, style = MaterialTheme.typography.bodySmall, color = CoolGray)
+                                Text("You're up to date", style = MaterialTheme.typography.titleMedium, color = pal.textPrimary)
+                                Text(lastUpdateCheckTime, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
                             }
                         }
                         Win11FluentButton(
@@ -1211,15 +1236,15 @@ fun SettingsWindow(
                         )
                     }
 
-                    HorizontalDivider(color = GlassBorder)
-                    Text("OS Build Details", style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                    HorizontalDivider(color = pal.glassBorder)
+                    Text("OS Build Details", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                     Column(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(6.dp))
-                            .background(WinControlFill)
-                            .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+                            .background(pal.controlFill)
+                            .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
                             .padding(12.dp)
                     ) {
                         SpecRow("Edition", "Windows 11 Pro (DeskDroid Shell)")

@@ -59,23 +59,24 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.SelfImprovement
 import com.example.model.CalendarEventItem
 import com.example.model.ClipboardEntry
 import com.example.model.ClockAlarmItem
+import com.example.model.FocusTaskItem
 import com.example.ui.components.Win11FluentButton
 import com.example.ui.components.Win11PivotTab
 import com.example.ui.components.Win11TextBox
 import com.example.ui.components.Win11Toggle
 import com.example.ui.theme.AmberWarning
-import com.example.ui.theme.CoolGray
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.IceWhite
-import com.example.ui.theme.ObsidianDeep
-import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.LocalWin11Palette
 import com.example.ui.theme.ShutdownRed
-import com.example.ui.theme.WinControlFill
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -88,9 +89,23 @@ fun ClockWindow(
     alarms: List<ClockAlarmItem>,
     onAddAlarm: (hour: Int, minute: Int, label: String) -> Unit,
     onToggleAlarm: (String) -> Unit,
-    onDeleteAlarm: (String) -> Unit
+    onDeleteAlarm: (String) -> Unit,
+    focusTasks: List<FocusTaskItem> = emptyList(),
+    focusCompletedToday: Int = 0,
+    onAddFocusTask: (String) -> Unit = {},
+    onToggleFocusTask: (String) -> Unit = {},
+    onDeleteFocusTask: (String) -> Unit = {},
+    onFocusSessionCompleted: () -> Unit = {}
 ) {
-    var activeTab by remember { mutableIntStateOf(0) } // 0=Timer, 1=Stopwatch, 2=Alarms, 3=World Clock
+    val pal = LocalWin11Palette.current
+    var activeTab by remember { mutableIntStateOf(0) } // 0=Focus, 1=Timer, 2=Stopwatch, 3=Alarms, 4=World Clock
+
+    // Focus session state
+    var focusDurationMs by remember { mutableLongStateOf(25 * 60_000L) }
+    var focusRemainingMs by remember { mutableLongStateOf(25 * 60_000L) }
+    var focusRunning by remember { mutableStateOf(false) }
+    var focusCompletedFlag by remember { mutableStateOf(false) }
+    var newTaskDraft by remember { mutableStateOf("") }
 
     // Timer state
     var timerRemainingMs by remember { mutableLongStateOf(5 * 60_000L) }
@@ -101,6 +116,18 @@ fun ClockWindow(
     var swElapsedMs by remember { mutableLongStateOf(0L) }
     var swRunning by remember { mutableStateOf(false) }
     var swLaps by remember { mutableStateOf<List<Long>>(emptyList()) }
+
+    LaunchedEffect(focusRunning) {
+        while (focusRunning && focusRemainingMs > 0L) {
+            delay(200L)
+            focusRemainingMs = (focusRemainingMs - 200L).coerceAtLeast(0L)
+            if (focusRemainingMs == 0L) {
+                focusRunning = false
+                focusCompletedFlag = true
+                onFocusSessionCompleted()
+            }
+        }
+    }
 
     LaunchedEffect(timerRunning) {
         while (timerRunning && timerRemainingMs > 0L) {
@@ -126,16 +153,20 @@ fun ClockWindow(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianSurface)
+            .background(pal.windowSurface)
             .padding(12.dp)
             .testTag("clock_window")
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("Timer", "Stopwatch", "Alarms", "World Clock").forEachIndexed { idx, label ->
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+        ) {
+            listOf("Focus", "Timer", "Stopwatch", "Alarms", "World Clock").forEachIndexed { idx, label ->
                 Win11PivotTab(
                     selected = activeTab == idx,
                     label = label,
-                    onClick = { activeTab = idx }
+                    onClick = { activeTab = idx },
+                    testTag = "clock_tab_${label.lowercase().replace(" ", "_")}"
                 )
             }
         }
@@ -144,6 +175,156 @@ fun ClockWindow(
 
         when (activeTab) {
             0 -> {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(pal.controlFill)
+                            .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
+                            .padding(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.SelfImprovement, contentDescription = null, tint = pal.accent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Focus Session", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val totalSec = (focusRemainingMs / 1000L).toInt()
+                        val mins = totalSec / 60
+                        val secs = totalSec % 60
+                        Text(
+                            text = String.format(Locale.US, "%02d:%02d", mins, secs),
+                            style = MaterialTheme.typography.displaySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (focusCompletedFlag) EmeraldSuccess else pal.textPrimary
+                        )
+                        Text(
+                            text = if (focusCompletedFlag) "Session complete!" else "$focusCompletedToday completed today",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (focusCompletedFlag) EmeraldSuccess else pal.textSecondary
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("25m" to 25 * 60_000L, "45m" to 45 * 60_000L, "5m Break" to 5 * 60_000L).forEach { (lbl, ms) ->
+                                Win11FluentButton(
+                                    text = lbl,
+                                    isPrimary = false,
+                                    onClick = {
+                                        focusRunning = false
+                                        focusCompletedFlag = false
+                                        focusDurationMs = ms
+                                        focusRemainingMs = ms
+                                    }
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Win11FluentButton(
+                                text = if (focusRunning) "Pause" else "Start Focus",
+                                isPrimary = true,
+                                icon = if (focusRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                onClick = {
+                                    if (focusRemainingMs > 0L) {
+                                        focusCompletedFlag = false
+                                        focusRunning = !focusRunning
+                                    }
+                                },
+                                testTag = "focus_start_pause_button"
+                            )
+                            Win11FluentButton(
+                                text = "Reset",
+                                isPrimary = false,
+                                onClick = {
+                                    focusRunning = false
+                                    focusCompletedFlag = false
+                                    focusRemainingMs = focusDurationMs
+                                }
+                            )
+                        }
+                    }
+
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(pal.subtleFill)
+                            .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
+                            .padding(10.dp)
+                    ) {
+                        Text("Focus Tasks (${focusTasks.count { !it.isDone }})", style = MaterialTheme.typography.titleSmall, color = pal.accent)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Win11TextBox(
+                                value = newTaskDraft,
+                                onValueChange = { newTaskDraft = it },
+                                placeholder = "Add focus task...",
+                                onSubmit = {
+                                    if (newTaskDraft.isNotBlank()) {
+                                        onAddFocusTask(newTaskDraft)
+                                        newTaskDraft = ""
+                                    }
+                                },
+                                testTag = "focus_task_input",
+                                modifier = Modifier.weight(1f)
+                            )
+                            Win11FluentButton(
+                                text = "Add",
+                                isPrimary = true,
+                                onClick = {
+                                    if (newTaskDraft.isNotBlank()) {
+                                        onAddFocusTask(newTaskDraft)
+                                        newTaskDraft = ""
+                                    }
+                                }
+                            )
+                        }
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.weight(1f)) {
+                            items(focusTasks, key = { it.id }) { task ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(pal.controlFill)
+                                        .clickable { onToggleFocusTask(task.id) }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (task.isDone) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = null,
+                                        tint = if (task.isDone) EmeraldSuccess else pal.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = task.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (task.isDone) pal.textMuted else pal.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(onClick = { onDeleteFocusTask(task.id) }, modifier = Modifier.size(24.dp)) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete task", tint = ShutdownRed, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            1 -> {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -159,7 +340,7 @@ fun ClockWindow(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold
                         ),
-                        color = if (timerCompleted) AmberWarning else IceWhite
+                        color = if (timerCompleted) AmberWarning else pal.textPrimary
                     )
                     if (timerCompleted) {
                         Spacer(modifier = Modifier.height(6.dp))
@@ -205,7 +386,7 @@ fun ClockWindow(
                     }
                 }
             }
-            1 -> {
+            2 -> {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxSize()
@@ -258,13 +439,13 @@ fun ClockWindow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(WinControlFill)
+                                    .background(pal.controlFill)
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
-                                Text("Lap ${swLaps.size - idx}", color = CoolGray, style = MaterialTheme.typography.bodySmall)
+                                Text("Lap ${swLaps.size - idx}", color = pal.textSecondary, style = MaterialTheme.typography.bodySmall)
                                 Text(
                                     String.format(Locale.US, "%02d:%02d.%02d", lm, ls, lcs),
-                                    color = IceWhite,
+                                    color = pal.textPrimary,
                                     fontFamily = FontFamily.Monospace,
                                     style = MaterialTheme.typography.bodySmall
                                 )
@@ -273,7 +454,7 @@ fun ClockWindow(
                     }
                 }
             }
-            2 -> {
+            3 -> {
                 var newHour by remember { mutableIntStateOf(7) }
                 var newMinute by remember { mutableIntStateOf(30) }
                 var newLabel by remember { mutableStateOf("Morning Alarm") }
@@ -318,19 +499,19 @@ fun ClockWindow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(WinControlFill)
-                                    .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+                                    .background(pal.controlFill)
+                                    .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
                                     .padding(horizontal = 12.dp, vertical = 8.dp)
                             ) {
-                                Icon(Icons.Rounded.Alarm, contentDescription = null, tint = if (alarm.isEnabled) CyanAccent else CoolGray)
+                                Icon(Icons.Rounded.Alarm, contentDescription = null, tint = if (alarm.isEnabled) CyanAccent else pal.textSecondary)
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = String.format(Locale.US, "%02d:%02d", alarm.hour, alarm.minute),
                                         style = MaterialTheme.typography.titleMedium,
-                                        color = IceWhite
+                                        color = pal.textPrimary
                                     )
-                                    Text(alarm.label, style = MaterialTheme.typography.labelSmall, color = CoolGray)
+                                    Text(alarm.label, style = MaterialTheme.typography.labelSmall, color = pal.textSecondary)
                                 }
                                 Win11Toggle(checked = alarm.isEnabled, onCheckedChange = { onToggleAlarm(alarm.id) })
                                 IconButton(onClick = { onDeleteAlarm(alarm.id) }) {
@@ -368,11 +549,11 @@ fun ClockWindow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(WinControlFill)
-                                .border(1.dp, GlassBorder, RoundedCornerShape(6.dp))
+                                .background(pal.controlFill)
+                                .border(1.dp, pal.glassBorder, RoundedCornerShape(6.dp))
                                 .padding(12.dp)
                         ) {
-                            Text(city, style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                            Text(city, style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                             Text(fmt.format(Date(tickNow)), style = MaterialTheme.typography.bodySmall, color = CyanAccent)
                         }
                     }
@@ -388,6 +569,7 @@ fun CalendarWindow(
     onAddEvent: (dateKey: String, title: String, timeLabel: String) -> Unit,
     onDeleteEvent: (String) -> Unit
 ) {
+    val pal = LocalWin11Palette.current
     val todayCal = remember { Calendar.getInstance() }
     var year by remember { mutableIntStateOf(todayCal.get(Calendar.YEAR)) }
     var month by remember { mutableIntStateOf(todayCal.get(Calendar.MONTH)) }
@@ -417,7 +599,7 @@ fun CalendarWindow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianSurface)
+            .background(pal.windowSurface)
             .padding(12.dp)
             .testTag("calendar_window")
     ) {
@@ -434,9 +616,9 @@ fun CalendarWindow(
                     } else month -= 1
                     selectedDay = 1
                 }) {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Previous Month", tint = IceWhite)
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Previous Month", tint = pal.textPrimary)
                 }
-                Text(monthTitle, style = MaterialTheme.typography.titleSmall, color = IceWhite)
+                Text(monthTitle, style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
                 IconButton(onClick = {
                     if (month == 11) {
                         month = 0
@@ -444,7 +626,7 @@ fun CalendarWindow(
                     } else month += 1
                     selectedDay = 1
                 }) {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Next Month", tint = IceWhite)
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "Next Month", tint = pal.textPrimary)
                 }
             }
 
@@ -453,7 +635,7 @@ fun CalendarWindow(
                     Text(
                         text = d,
                         style = MaterialTheme.typography.labelSmall,
-                        color = CoolGray,
+                        color = pal.textSecondary,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f)
                     )
@@ -485,7 +667,7 @@ fun CalendarWindow(
                             .background(
                                 when {
                                     isSelected -> CyanAccent
-                                    isToday -> WinControlFill
+                                    isToday -> pal.controlFill
                                     else -> Color.Transparent
                                 }
                             )
@@ -501,7 +683,7 @@ fun CalendarWindow(
                                 text = day.toString(),
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected) Color.Black else IceWhite
+                                color = if (isSelected) Color.Black else pal.textPrimary
                             )
                             if (hasEvents) {
                                 Box(
@@ -522,8 +704,8 @@ fun CalendarWindow(
                 .weight(1f)
                 .fillMaxSize()
                 .clip(RoundedCornerShape(8.dp))
-                .background(ObsidianDeep)
-                .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+                .background(pal.subtleFill)
+                .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
                 .padding(10.dp)
         ) {
             Text("Agenda • $selectedDateKey", style = MaterialTheme.typography.titleSmall, color = CyanAccent)
@@ -558,12 +740,12 @@ fun CalendarWindow(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(color = GlassBorder)
+            HorizontalDivider(color = pal.glassBorder)
             Spacer(modifier = Modifier.height(6.dp))
 
             if (dayEvents.isEmpty()) {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    Text("No events on this date", style = MaterialTheme.typography.bodySmall, color = CoolGray)
+                    Text("No events on this date", style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
                 }
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
@@ -573,14 +755,14 @@ fun CalendarWindow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(WinControlFill)
+                                .background(pal.controlFill)
                                 .padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
                             Icon(Icons.Rounded.Event, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(ev.title, style = MaterialTheme.typography.bodySmall, color = IceWhite)
-                                Text(ev.timeLabel, style = MaterialTheme.typography.labelSmall, color = CoolGray)
+                                Text(ev.title, style = MaterialTheme.typography.bodySmall, color = pal.textPrimary)
+                                Text(ev.timeLabel, style = MaterialTheme.typography.labelSmall, color = pal.textSecondary)
                             }
                             IconButton(onClick = { onDeleteEvent(ev.id) }, modifier = Modifier.size(28.dp)) {
                                 Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = ShutdownRed, modifier = Modifier.size(15.dp))
@@ -602,10 +784,11 @@ fun ClipboardHistoryWindow(
     onClearUnpinned: () -> Unit,
     onSyncSystemClipboard: () -> Unit
 ) {
+    val pal = LocalWin11Palette.current
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianSurface)
+            .background(pal.windowSurface)
             .padding(12.dp)
             .testTag("clipboard_history_window")
     ) {
@@ -615,8 +798,8 @@ fun ClipboardHistoryWindow(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column {
-                Text("Clipboard History (Win + V)", style = MaterialTheme.typography.titleSmall, color = IceWhite)
-                Text("${entries.size} saved clips", style = MaterialTheme.typography.labelSmall, color = CoolGray)
+                Text("Clipboard History (Win + V)", style = MaterialTheme.typography.titleSmall, color = pal.textPrimary)
+                Text("${entries.size} saved clips", style = MaterialTheme.typography.labelSmall, color = pal.textSecondary)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Win11FluentButton(
@@ -639,7 +822,7 @@ fun ClipboardHistoryWindow(
                 Text(
                     "Copy any text in DeskDroid OS or press Sync System to store clips here.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = CoolGray
+                    color = pal.textSecondary
                 )
             }
         } else {
@@ -654,10 +837,10 @@ fun ClipboardHistoryWindow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(6.dp))
-                            .background(WinControlFill)
+                            .background(pal.controlFill)
                             .border(
                                 1.dp,
-                                if (clip.isPinned) CyanAccent.copy(alpha = 0.5f) else GlassBorder,
+                                if (clip.isPinned) CyanAccent.copy(alpha = 0.5f) else pal.glassBorder,
                                 RoundedCornerShape(6.dp)
                             )
                             .clickable { onCopyClip(clip) }
@@ -667,7 +850,7 @@ fun ClipboardHistoryWindow(
                             Text(
                                 text = clip.text,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = IceWhite,
+                                color = pal.textPrimary,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -679,7 +862,7 @@ fun ClipboardHistoryWindow(
                             Icon(
                                 Icons.Rounded.PushPin,
                                 contentDescription = "Pin",
-                                tint = if (clip.isPinned) AmberWarning else CoolGray,
+                                tint = if (clip.isPinned) AmberWarning else pal.textSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }

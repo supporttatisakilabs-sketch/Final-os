@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,13 +54,7 @@ import com.example.model.DesktopWindow
 import com.example.model.RightClickTarget
 import com.example.model.WindowSnapMode
 import com.example.system.VirtualMouseController
-import com.example.ui.theme.CoolGray
-import com.example.ui.theme.CyanAccent
-import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassBorderActive
-import com.example.ui.theme.GlassElevated
-import com.example.ui.theme.GlassSurface
-import com.example.ui.theme.IceWhite
+import com.example.ui.theme.LocalWin11Palette
 import com.example.ui.theme.ShutdownRed
 
 @Composable
@@ -74,6 +71,7 @@ fun DesktopWindowFrame(
     onClose: () -> Unit,
     onMove: (Float, Float) -> Unit,
     onResize: (Float, Float) -> Unit,
+    onResizeEdge: ((dxDp: Float, dyDp: Float, dwDp: Float, dhDp: Float) -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     DisposableEffect(window.id, window.isMinimized) {
@@ -84,9 +82,11 @@ fun DesktopWindowFrame(
 
     if (window.isMinimized) return
 
+    val pal = LocalWin11Palette.current
     val density = LocalDensity.current
     var showSnapMenu by remember { mutableStateOf(false) }
     var snapBtnBounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var isDirectDraggingOrResizing by remember { mutableStateOf(false) }
 
     val clampedFloatingW = window.widthDp.coerceAtMost(workspaceWidthDp)
     val clampedFloatingH = window.heightDp.coerceAtMost(workspaceHeightDp.coerceAtLeast(120f))
@@ -94,7 +94,7 @@ fun DesktopWindowFrame(
     val clampedFloatingY = window.yDp.coerceIn(0f, (workspaceHeightDp - clampedFloatingH).coerceAtLeast(0f))
 
     val safeWsH = workspaceHeightDp.coerceAtLeast(120f)
-    val (effectiveX, effectiveY, effectiveW, effectiveH) = when (window.snapMode) {
+    val (targetX, targetY, targetW, targetH) = when (window.snapMode) {
         WindowSnapMode.MAXIMIZED -> listOf(0f, 0f, workspaceWidthDp, safeWsH)
         WindowSnapMode.SNAP_LEFT -> listOf(0f, 0f, workspaceWidthDp / 2f, safeWsH)
         WindowSnapMode.SNAP_RIGHT -> listOf(workspaceWidthDp / 2f, 0f, workspaceWidthDp / 2f, safeWsH)
@@ -110,16 +110,39 @@ fun DesktopWindowFrame(
         )
     }
 
+    val snapSpring = spring<Float>(
+        stiffness = Spring.StiffnessMediumLow,
+        dampingRatio = Spring.DampingRatioNoBouncy
+    )
+    val animX by animateFloatAsState(targetValue = targetX, animationSpec = snapSpring, label = "win_x_${window.id}")
+    val animY by animateFloatAsState(targetValue = targetY, animationSpec = snapSpring, label = "win_y_${window.id}")
+    val animW by animateFloatAsState(targetValue = targetW, animationSpec = snapSpring, label = "win_w_${window.id}")
+    val animH by animateFloatAsState(targetValue = targetH, animationSpec = snapSpring, label = "win_h_${window.id}")
+
+    val effectiveX = if (isDirectDraggingOrResizing && window.snapMode == WindowSnapMode.FLOATING) targetX else animX
+    val effectiveY = if (isDirectDraggingOrResizing && window.snapMode == WindowSnapMode.FLOATING) targetY else animY
+    val effectiveW = if (isDirectDraggingOrResizing && window.snapMode == WindowSnapMode.FLOATING) targetW else animW
+    val effectiveH = if (isDirectDraggingOrResizing && window.snapMode == WindowSnapMode.FLOATING) targetH else animH
+
     val cornerShape = if (window.snapMode == WindowSnapMode.FLOATING) {
         RoundedCornerShape(8.dp)
     } else {
         RoundedCornerShape(0.dp)
     }
-    val borderColor = if (isFocused) GlassBorderActive else GlassBorder
+    val borderColor = if (isFocused) pal.glassBorderActive else pal.glassBorder
+    val titleBarColor = if (isFocused) pal.titleBarFocused else pal.titleBarUnfocused
+
+    val handleEdgeResize: (Float, Float, Float, Float) -> Unit = { dx, dy, dw, dh ->
+        if (onResizeEdge != null) {
+            onResizeEdge(dx, dy, dw, dh)
+        } else {
+            onResize(dw, dh)
+        }
+    }
 
     Surface(
         shape = cornerShape,
-        color = GlassSurface,
+        color = pal.glassSurface,
         modifier = Modifier
             .offset(x = effectiveX.dp, y = effectiveY.dp)
             .width(effectiveW.dp)
@@ -147,7 +170,7 @@ fun DesktopWindowFrame(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(36.dp)
-                        .background(if (isFocused) Color(0xFF242424) else Color(0xFF1C1C1C))
+                        .background(titleBarColor)
                         .pointerInput(window.id) {
                             detectTapGestures(
                                 onPress = { onFocus() },
@@ -157,6 +180,7 @@ fun DesktopWindowFrame(
                         .pointerInput(window.id, window.snapMode, workspaceWidthDp) {
                             detectDragGestures(
                                 onDragStart = {
+                                    isDirectDraggingOrResizing = true
                                     onFocus()
                                     if (window.snapMode != WindowSnapMode.FLOATING) {
                                         onSnapMode(WindowSnapMode.FLOATING)
@@ -189,6 +213,7 @@ fun DesktopWindowFrame(
                                     mouseController?.windowEdgeSnapPreview = edgePreview
                                 },
                                 onDragEnd = {
+                                    isDirectDraggingOrResizing = false
                                     val snap = mouseController?.windowEdgeSnapPreview
                                     mouseController?.windowEdgeSnapPreview = null
                                     if (snap != null) {
@@ -196,6 +221,7 @@ fun DesktopWindowFrame(
                                     }
                                 },
                                 onDragCancel = {
+                                    isDirectDraggingOrResizing = false
                                     mouseController?.windowEdgeSnapPreview = null
                                 }
                             )
@@ -216,7 +242,7 @@ fun DesktopWindowFrame(
                         Text(
                             text = window.title,
                             style = MaterialTheme.typography.bodySmall,
-                            color = IceWhite,
+                            color = pal.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -228,8 +254,8 @@ fun DesktopWindowFrame(
                             Win11CaptionButton(
                                 icon = Icons.Rounded.ViewColumn,
                                 contentDescription = "Snap Layout",
-                                tint = CoolGray,
-                                hoverBg = Color.White.copy(alpha = 0.08f),
+                                tint = pal.textSecondary,
+                                hoverBg = pal.controlFill.copy(alpha = 0.55f),
                                 testTag = "win_snap_${window.id}",
                                 onBoundsChanged = { snapBtnBounds = it },
                                 onClick = { showSnapMenu = true }
@@ -301,7 +327,7 @@ fun DesktopWindowFrame(
                         Win11CaptionButton(
                             icon = Icons.Rounded.Minimize,
                             contentDescription = "Minimize",
-                            tint = IceWhite,
+                            tint = pal.textPrimary,
                             hoverBg = Color.Transparent,
                             testTag = "win_min_${window.id}",
                             onClick = onMinimize
@@ -309,7 +335,7 @@ fun DesktopWindowFrame(
                         Win11CaptionButton(
                             icon = if (window.isMaximized) Icons.Rounded.FilterNone else Icons.Rounded.CropSquare,
                             contentDescription = if (window.isMaximized) "Restore" else "Maximize",
-                            tint = IceWhite,
+                            tint = pal.textPrimary,
                             hoverBg = Color.Transparent,
                             testTag = "win_max_${window.id}",
                             onBoundsChanged = { rect ->
@@ -323,7 +349,7 @@ fun DesktopWindowFrame(
                         Win11CaptionButton(
                             icon = Icons.Rounded.Close,
                             contentDescription = "Close Window",
-                            tint = IceWhite,
+                            tint = Color.White,
                             hoverBg = ShutdownRed.copy(alpha = 0.85f),
                             testTag = "win_close_${window.id}",
                             onClick = onClose
@@ -335,7 +361,7 @@ fun DesktopWindowFrame(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(1.dp)
-                        .background(GlassBorder)
+                        .background(pal.glassBorder)
                 )
 
                 Box(
@@ -348,6 +374,60 @@ fun DesktopWindowFrame(
             }
 
             if (window.snapMode == WindowSnapMode.FLOATING) {
+                // Top Edge Resize Strip
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .height(6.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                        .onGloballyPositioned { coords ->
+                            mouseController?.registerResizeRegion("${window.id}_top", coords.boundsInRoot())
+                        }
+                        .pointerInput(window.id) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDirectDraggingOrResizing = true
+                                    onFocus()
+                                },
+                                onDragEnd = { isDirectDraggingOrResizing = false },
+                                onDragCancel = { isDirectDraggingOrResizing = false },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val dy = with(density) { dragAmount.y.toDp().value }
+                                    handleEdgeResize(0f, dy, 0f, -dy)
+                                }
+                            )
+                        }
+                )
+
+                // Left Edge Resize Strip
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .width(8.dp)
+                        .fillMaxHeight()
+                        .padding(top = 36.dp, bottom = 18.dp)
+                        .onGloballyPositioned { coords ->
+                            mouseController?.registerResizeRegion("${window.id}_left", coords.boundsInRoot())
+                        }
+                        .pointerInput(window.id) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDirectDraggingOrResizing = true
+                                    onFocus()
+                                },
+                                onDragEnd = { isDirectDraggingOrResizing = false },
+                                onDragCancel = { isDirectDraggingOrResizing = false },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val dx = with(density) { dragAmount.x.toDp().value }
+                                    handleEdgeResize(dx, 0f, -dx, 0f)
+                                }
+                            )
+                        }
+                )
+
                 // Right Edge Resize Strip
                 Box(
                     modifier = Modifier
@@ -360,11 +440,16 @@ fun DesktopWindowFrame(
                         }
                         .pointerInput(window.id) {
                             detectDragGestures(
-                                onDragStart = { onFocus() },
+                                onDragStart = {
+                                    isDirectDraggingOrResizing = true
+                                    onFocus()
+                                },
+                                onDragEnd = { isDirectDraggingOrResizing = false },
+                                onDragCancel = { isDirectDraggingOrResizing = false },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
                                     val dw = with(density) { dragAmount.x.toDp().value }
-                                    onResize(dw, 0f)
+                                    handleEdgeResize(0f, 0f, dw, 0f)
                                 }
                             )
                         }
@@ -376,17 +461,100 @@ fun DesktopWindowFrame(
                         .align(Alignment.BottomCenter)
                         .height(8.dp)
                         .fillMaxWidth()
-                        .padding(end = 24.dp)
+                        .padding(start = 18.dp, end = 24.dp)
                         .onGloballyPositioned { coords ->
                             mouseController?.registerResizeRegion("${window.id}_bottom", coords.boundsInRoot())
                         }
                         .pointerInput(window.id) {
                             detectDragGestures(
-                                onDragStart = { onFocus() },
+                                onDragStart = {
+                                    isDirectDraggingOrResizing = true
+                                    onFocus()
+                                },
+                                onDragEnd = { isDirectDraggingOrResizing = false },
+                                onDragCancel = { isDirectDraggingOrResizing = false },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
                                     val dh = with(density) { dragAmount.y.toDp().value }
-                                    onResize(0f, dh)
+                                    handleEdgeResize(0f, 0f, 0f, dh)
+                                }
+                            )
+                        }
+                )
+
+                // Top-Left Corner Resize Handle
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .size(16.dp)
+                        .onGloballyPositioned { coords ->
+                            mouseController?.registerResizeRegion("${window.id}_tl", coords.boundsInRoot())
+                        }
+                        .pointerInput(window.id) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDirectDraggingOrResizing = true
+                                    onFocus()
+                                },
+                                onDragEnd = { isDirectDraggingOrResizing = false },
+                                onDragCancel = { isDirectDraggingOrResizing = false },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val dx = with(density) { dragAmount.x.toDp().value }
+                                    val dy = with(density) { dragAmount.y.toDp().value }
+                                    handleEdgeResize(dx, dy, -dx, -dy)
+                                }
+                            )
+                        }
+                )
+
+                // Top-Right Corner Resize Handle
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(16.dp)
+                        .onGloballyPositioned { coords ->
+                            mouseController?.registerResizeRegion("${window.id}_tr", coords.boundsInRoot())
+                        }
+                        .pointerInput(window.id) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDirectDraggingOrResizing = true
+                                    onFocus()
+                                },
+                                onDragEnd = { isDirectDraggingOrResizing = false },
+                                onDragCancel = { isDirectDraggingOrResizing = false },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val dw = with(density) { dragAmount.x.toDp().value }
+                                    val dy = with(density) { dragAmount.y.toDp().value }
+                                    handleEdgeResize(0f, dy, dw, -dy)
+                                }
+                            )
+                        }
+                )
+
+                // Bottom-Left Corner Resize Handle
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .size(18.dp)
+                        .onGloballyPositioned { coords ->
+                            mouseController?.registerResizeRegion("${window.id}_bl", coords.boundsInRoot())
+                        }
+                        .pointerInput(window.id) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDirectDraggingOrResizing = true
+                                    onFocus()
+                                },
+                                onDragEnd = { isDirectDraggingOrResizing = false },
+                                onDragCancel = { isDirectDraggingOrResizing = false },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val dx = with(density) { dragAmount.x.toDp().value }
+                                    val dh = with(density) { dragAmount.y.toDp().value }
+                                    handleEdgeResize(dx, 0f, -dx, dh)
                                 }
                             )
                         }
@@ -403,12 +571,17 @@ fun DesktopWindowFrame(
                         }
                         .pointerInput(window.id) {
                             detectDragGestures(
-                                onDragStart = { onFocus() },
+                                onDragStart = {
+                                    isDirectDraggingOrResizing = true
+                                    onFocus()
+                                },
+                                onDragEnd = { isDirectDraggingOrResizing = false },
+                                onDragCancel = { isDirectDraggingOrResizing = false },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
                                     val dw = with(density) { dragAmount.x.toDp().value }
                                     val dh = with(density) { dragAmount.y.toDp().value }
-                                    onResize(dw, dh)
+                                    handleEdgeResize(0f, 0f, dw, dh)
                                 }
                             )
                         }
@@ -416,7 +589,7 @@ fun DesktopWindowFrame(
                     Icon(
                         imageVector = Icons.Rounded.DragIndicator,
                         contentDescription = "Resize window",
-                        tint = CyanAccent.copy(alpha = 0.55f),
+                        tint = pal.accent.copy(alpha = 0.55f),
                         modifier = Modifier.size(14.dp)
                     )
                 }

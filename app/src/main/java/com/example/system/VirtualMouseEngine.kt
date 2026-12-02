@@ -221,6 +221,20 @@ class VirtualMouseController(
     var isDragOverDesktop by mutableStateOf(false)
         private set
 
+    var isOverDesktopDropHotZone by mutableStateOf(false)
+        private set
+
+    var desktopDropHotZoneBounds by mutableStateOf(Rect.Zero)
+
+    var explorerContentBounds by mutableStateOf(Rect.Zero)
+
+    var isExplorerBoxSelectArmed by mutableStateOf(false)
+
+    var explorerMarqueeRect by mutableStateOf<Rect?>(null)
+
+    var explorerAutoScrollDelta by mutableStateOf(0f)
+        private set
+
     var hoveredDropFolderId by mutableStateOf<String?>(null)
         private set
 
@@ -231,6 +245,12 @@ class VirtualMouseController(
 
     var marqueeSelectionRect by mutableStateOf<Rect?>(null)
 
+    var isDesktopMarqueeActive by mutableStateOf(false)
+        private set
+
+    var isExplorerMarqueeActive by mutableStateOf(false)
+        private set
+
     var onDragHoverFocusWindow: ((String) -> Unit)? = null
     var onMiddleClickTaskbarWindow: ((DesktopWindow) -> Unit)? = null
     var onRightClickRequested: ((RightClickTarget, Offset) -> Unit)? = null
@@ -240,6 +260,7 @@ class VirtualMouseController(
 
     var wheelScrollLines: Int = 3
     var topEdgeShadeEnabled: Boolean = true
+    var showPointerTrailsEnabled: Boolean = false
 
     var targetHostView: View? by mutableStateOf(null)
     var isSplitHostAttached: Boolean by mutableStateOf(false)
@@ -279,6 +300,8 @@ class VirtualMouseController(
     private var topEdgePullArmed: Boolean = false
     private var topEdgePullAccumY: Float = 0f
     private var lastTopEdgeTriggerMs: Long = -10_000L
+    private var desktopMarqueeStart: Offset = Offset.Zero
+    private var explorerMarqueeStart: Offset = Offset.Zero
 
     private var hoverMaxCandidateId: String? = null
     private var hoverMaxCandidateSinceMs: Long = 0L
@@ -466,6 +489,7 @@ class VirtualMouseController(
         activeDragPayload = null
         isDragActive = false
         isDragOverDesktop = false
+        isOverDesktopDropHotZone = false
         hoveredDropFolderId = null
         dragHoverTaskbarCandidateId = null
         refreshCursorAndHoverState()
@@ -476,6 +500,7 @@ class VirtualMouseController(
         activeDragPayload = null
         isDragActive = false
         isDragOverDesktop = false
+        isOverDesktopDropHotZone = false
         hoveredDropFolderId = null
         dragHoverTaskbarCandidateId = null
         refreshCursorAndHoverState()
@@ -593,15 +618,18 @@ class VirtualMouseController(
         }
         hoveredShortcutId = hitShortcut?.id
 
-        // Drag over desktop / folder feedback
+        // Drag over desktop / hot-zone / folder feedback
         if (activeDragPayload != null) {
-            isDragOverDesktop = topWindow == null && workspaceBounds.contains(pos) && !trackpadBounds.contains(pos)
+            val overHotZone = desktopDropHotZoneBounds != Rect.Zero && desktopDropHotZoneBounds.contains(pos)
+            isOverDesktopDropHotZone = overHotZone
+            isDragOverDesktop = overHotZone || (topWindow == null && workspaceBounds.contains(pos) && !trackpadBounds.contains(pos))
             hoveredDropFolderId = if (hitShortcut != null && (hitShortcut.isDirectory || hitShortcut.appType == DesktopAppType.RECYCLE_BIN)) {
                 hitShortcut.id
             } else {
                 null
             }
         } else {
+            isOverDesktopDropHotZone = false
             isDragOverDesktop = false
             hoveredDropFolderId = null
         }
@@ -721,11 +749,54 @@ class VirtualMouseController(
         val newY = (cursorPosition.y + delta.y * sensitivity)
             .coerceIn(4f, (screenBounds.height - 8f).coerceAtLeast(10f))
         val nextPos = Offset(newX, newY)
-        val lastTrail = cursorTrailPoints.lastOrNull()
-        if (lastTrail == null || kotlin.math.hypot((nextPos.x - lastTrail.x).toDouble(), (nextPos.y - lastTrail.y).toDouble()) >= 7.0) {
-            cursorTrailPoints = (cursorTrailPoints + nextPos).takeLast(6)
+        if (showPointerTrailsEnabled) {
+            val lastTrail = cursorTrailPoints.lastOrNull()
+            if (lastTrail == null || kotlin.math.hypot((nextPos.x - lastTrail.x).toDouble(), (nextPos.y - lastTrail.y).toDouble()) >= 7.0) {
+                cursorTrailPoints = (cursorTrailPoints + nextPos).takeLast(6)
+            }
+        } else if (cursorTrailPoints.isNotEmpty()) {
+            cursorTrailPoints = emptyList()
         }
         cursorPosition = nextPos
+
+        if (isDesktopMarqueeActive) {
+            marqueeSelectionRect = Rect(
+                left = minOf(desktopMarqueeStart.x, nextPos.x),
+                top = minOf(desktopMarqueeStart.y, nextPos.y),
+                right = maxOf(desktopMarqueeStart.x, nextPos.x),
+                bottom = maxOf(desktopMarqueeStart.y, nextPos.y)
+            )
+            refreshCursorAndHoverState()
+            return
+        }
+
+        if (isExplorerMarqueeActive) {
+            val bounds = explorerContentBounds
+            val clampedX = if (bounds != Rect.Zero) nextPos.x.coerceIn(bounds.left, bounds.right) else nextPos.x
+            val clampedY = if (bounds != Rect.Zero) nextPos.y.coerceIn(bounds.top, bounds.bottom) else nextPos.y
+            explorerMarqueeRect = Rect(
+                left = minOf(explorerMarqueeStart.x, clampedX),
+                top = minOf(explorerMarqueeStart.y, clampedY),
+                right = maxOf(explorerMarqueeStart.x, clampedX),
+                bottom = maxOf(explorerMarqueeStart.y, clampedY)
+            )
+            explorerAutoScrollDelta = if (bounds != Rect.Zero && bounds.height > 120f) {
+                val edgeZone = 60f
+                when {
+                    nextPos.y <= bounds.top + edgeZone -> {
+                        val factor = ((bounds.top + edgeZone - nextPos.y) / edgeZone).coerceIn(0.25f, 1.35f)
+                        -16f * factor
+                    }
+                    nextPos.y >= bounds.bottom - edgeZone -> {
+                        val factor = ((nextPos.y - (bounds.bottom - edgeZone)) / edgeZone).coerceIn(0.25f, 1.35f)
+                        16f * factor
+                    }
+                    else -> 0f
+                }
+            } else 0f
+            refreshCursorAndHoverState()
+            return
+        }
 
         if (topEdgeShadeEnabled && !isLeftButtonHeld && !isDragActive && activeDragPayload == null) {
             if (newY <= 10f) {
@@ -884,6 +955,38 @@ class VirtualMouseController(
             return
         }
 
+        val topWindow = windowRegions.values
+            .filter { (_, rect, _) -> rect.contains(pos) }
+            .maxByOrNull { it.first }
+
+        if (activeDragPayload == null) {
+            if (topWindow == null && workspaceBounds.contains(pos)) {
+                val hitsShortcut = shortcutRegions.values.any { (rect, _) -> rect.contains(pos) }
+                if (!hitsShortcut) {
+                    isLeftButtonHeld = true
+                    isDesktopMarqueeActive = true
+                    desktopMarqueeStart = pos
+                    marqueeSelectionRect = Rect(pos, pos)
+                    refreshCursorAndHoverState()
+                    return
+                }
+            } else if (topWindow?.third?.appType == DesktopAppType.FILE_EXPLORER &&
+                explorerContentBounds != Rect.Zero &&
+                explorerContentBounds.contains(pos)
+            ) {
+                val hitsItem = fileExplorerItemRegions.values.any { (rect, _) -> rect.contains(pos) }
+                if (isExplorerBoxSelectArmed || !hitsItem) {
+                    isLeftButtonHeld = true
+                    isExplorerMarqueeActive = true
+                    explorerMarqueeStart = pos
+                    explorerMarqueeRect = Rect(pos, pos)
+                    explorerAutoScrollDelta = 0f
+                    refreshCursorAndHoverState()
+                    return
+                }
+            }
+        }
+
         val now = uptimeClock()
         val startDelay = if (pendingEndAtMs > now) (pendingEndAtMs - now + 12L) else 0L
         leftHoldDownTime = now + startDelay
@@ -903,6 +1006,31 @@ class VirtualMouseController(
         val effectiveTarget = targetView ?: targetHostView
         if (!isLeftButtonHeld) return
         isLeftButtonHeld = false
+        if (isDesktopMarqueeActive) {
+            isDesktopMarqueeActive = false
+            val rect = marqueeSelectionRect
+            marqueeSelectionRect = null
+            val wasSimpleClick = rect == null || (rect.width < 8f && rect.height < 8f)
+            if (wasSimpleClick && (effectiveTarget != null || touchScheduler.acceptsNullTargetInTests)) {
+                performLeftClick(effectiveTarget)
+                return
+            }
+            refreshCursorAndHoverState()
+            return
+        }
+        if (isExplorerMarqueeActive) {
+            isExplorerMarqueeActive = false
+            val rect = explorerMarqueeRect
+            explorerMarqueeRect = null
+            explorerAutoScrollDelta = 0f
+            val wasSimpleClick = rect == null || (rect.width < 8f && rect.height < 8f)
+            if (wasSimpleClick && (effectiveTarget != null || touchScheduler.acceptsNullTargetInTests)) {
+                performLeftClick(effectiveTarget)
+                return
+            }
+            refreshCursorAndHoverState()
+            return
+        }
         if (activeDragPayload != null) {
             isDragActive = false
         }
@@ -1390,9 +1518,14 @@ class VirtualMouseController(
         }
         isWheelTouchDragging = false
         isDragActive = false
+        isDesktopMarqueeActive = false
+        isExplorerMarqueeActive = false
+        isOverDesktopDropHotZone = false
         activeDragPayload = null
         windowEdgeSnapPreview = null
         marqueeSelectionRect = null
+        explorerMarqueeRect = null
+        explorerAutoScrollDelta = 0f
         refreshCursorAndHoverState()
     }
 

@@ -31,7 +31,10 @@ import java.util.concurrent.ConcurrentHashMap
 class TerminalShellEngine(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val onDeskDroidBridge: (String) -> List<String>?
+    private val onDeskDroidBridge: (String) -> List<String>?,
+    var onTabsOrOutputChanged: ((List<TerminalTabSession>, String) -> Unit)? = null,
+    var onCommandRecorded: ((String) -> Unit)? = null,
+    var onFontSizeChanged: ((Float) -> Unit)? = null
 ) {
     val packageManager = TermuxPackageManager(context)
     private val userspaceTools = UserspaceCliTools(context, packageManager)
@@ -50,6 +53,54 @@ class TerminalShellEngine(
 
     private val _uiState = MutableStateFlow(TerminalUiState())
     val uiState: StateFlow<TerminalUiState> = _uiState.asStateFlow()
+
+    fun setFontSizeSp(sizeSp: Float) {
+        val clamped = sizeSp.coerceIn(8.5f, 18.0f)
+        _uiState.update { it.copy(fontSizeSp = clamped) }
+    }
+
+    fun restoreSavedSession(
+        savedTabs: List<TerminalTabSession>,
+        savedActiveTabId: String,
+        fontSizeSp: Float
+    ) {
+        val clampedFont = fontSizeSp.coerceIn(8.5f, 18.0f)
+        if (savedTabs.isEmpty()) {
+            _uiState.update { it.copy(fontSizeSp = clampedFont) }
+            return
+        }
+        val aliases = loadAliasesFromBashrc()
+        savedTabs.forEach { tab ->
+            val dir = File(tab.cwd).takeIf { it.exists() && it.isDirectory } ?: packageManager.homeDir.apply { mkdirs() }
+            if (!sessionRuntime.containsKey(tab.id)) {
+                sessionRuntime[tab.id] = RuntimeSessionData(
+                    cwd = dir,
+                    envVars = buildDefaultEnvVars(dir),
+                    aliases = aliases.toMutableMap()
+                )
+            }
+        }
+        val activeId = savedTabs.firstOrNull { it.id == savedActiveTabId }?.id ?: savedTabs.first().id
+        _uiState.update {
+            it.copy(
+                tabs = savedTabs,
+                activeTabId = activeId,
+                fontSizeSp = clampedFont
+            )
+        }
+    }
+
+    private fun buildDefaultEnvVars(cwd: File): MutableMap<String, String> = linkedMapOf(
+        "HOME" to packageManager.homeDir.absolutePath,
+        "PREFIX" to packageManager.prefixDir.absolutePath,
+        "PATH" to "${packageManager.binDir.absolutePath}:/system/bin:/system/xbin:/vendor/bin",
+        "TERM" to "xterm-256color",
+        "LANG" to "en_US.UTF-8",
+        "USER" to "u0_a104",
+        "PWD" to cwd.absolutePath,
+        "TMPDIR" to packageManager.tmpDir.absolutePath,
+        "SHELL" to "${packageManager.binDir.absolutePath}/bash"
+    )
 
     fun initializeBootstrapIfNeeded(forceReset: Boolean = false) {
         if (!forceReset && _uiState.value.bootstrapStatus == TerminalBootstrapStatus.READY && _uiState.value.tabs.isNotEmpty()) {
@@ -96,23 +147,18 @@ class TerminalShellEngine(
         }
     }
 
-    fun openNewTab(profile: TerminalProfile = TerminalProfile.TERMUX_BASH): String {
+    fun openNewTab(
+        profile: TerminalProfile = TerminalProfile.TERMUX_BASH,
+        initialDirPath: String? = null
+    ): String {
         val tabId = "term_${UUID.randomUUID().toString().take(8)}"
-        val startCwd = if (profile == TerminalProfile.ANDROID_SH) {
+        val customDir = initialDirPath?.let { File(it) }?.takeIf { it.exists() && it.isDirectory && it.canRead() }
+        val startCwd = customDir ?: if (profile == TerminalProfile.ANDROID_SH) {
             packageManager.storageLinkDir.takeIf { it.exists() } ?: packageManager.homeDir
         } else {
             packageManager.homeDir.apply { mkdirs() }
         }
-        val env = linkedMapOf(
-            "HOME" to packageManager.homeDir.absolutePath,
-            "PREFIX" to packageManager.prefixDir.absolutePath,
-            "PATH" to "${packageManager.binDir.absolutePath}:/system/bin:/system/xbin:/vendor/bin",
-            "TERM" to "xterm-256color",
-            "LANG" to "en_US.UTF-8",
-            "USER" to "u0_a104",
-            "TMPDIR" to packageManager.tmpDir.absolutePath,
-            "SHELL" to "${packageManager.binDir.absolutePath}/bash"
-        )
+        val env = buildDefaultEnvVars(startCwd)
         val aliases = loadAliasesFromBashrc()
         sessionRuntime[tabId] = RuntimeSessionData(cwd = startCwd, envVars = env, aliases = aliases)
 
@@ -120,21 +166,24 @@ class TerminalShellEngine(
         val displayCwd = packageManager.toDisplayCwd(startCwd)
         val tab = TerminalTabSession(
             id = tabId,
-            title = profile.displayName,
+            title = customDir?.name?.ifBlank { profile.displayName } ?: profile.displayName,
             profile = profile,
             cwd = startCwd.absolutePath,
             displayCwd = displayCwd,
             promptLabel = buildPromptLabel(profile, displayCwd),
-            lines = banner.map { AnsiParser.parseLine(it) }
+            lines = banner.map { AnsiParser.parseLine(it) },
+            commandHistory = _uiState.value.tabs.firstOrNull()?.commandHistory.orEmpty()
         )
         _uiState.update { state ->
             state.copy(tabs = state.tabs + tab, activeTabId = tabId)
         }
+        notifyTabsChanged()
         return tabId
     }
 
     fun selectTab(tabId: String) {
         _uiState.update { it.copy(activeTabId = tabId, autocompleteSuggestions = emptyList()) }
+        notifyTabsChanged()
     }
 
     fun closeTab(tabId: String) {
@@ -147,16 +196,20 @@ class TerminalShellEngine(
         } else {
             val nextActive = if (_uiState.value.activeTabId == tabId) remaining.last().id else _uiState.value.activeTabId
             _uiState.update { it.copy(tabs = remaining, activeTabId = nextActive) }
+            notifyTabsChanged()
         }
     }
 
     fun clearActiveTab() {
         val id = _uiState.value.activeTabId
         updateTab(id) { it.copy(lines = emptyList()) }
+        notifyTabsChanged()
     }
 
     fun adjustFontSize(deltaSp: Float) {
-        _uiState.update { it.copy(fontSizeSp = (it.fontSizeSp + deltaSp).coerceIn(9.5f, 20f)) }
+        val next = (_uiState.value.fontSizeSp + deltaSp).coerceIn(8.5f, 18.0f)
+        _uiState.update { it.copy(fontSizeSp = next) }
+        onFontSizeChanged?.invoke(next)
     }
 
     fun toggleExtraKeysBar() {
@@ -358,8 +411,9 @@ class TerminalShellEngine(
 
         if (recordHistory) {
             runCatching { File(packageManager.homeDir, ".bash_history").appendText("$cmd\n") }
+            onCommandRecorded?.invoke(cmd)
             updateTab(tabId) { t ->
-                val updatedHist = (t.commandHistory + cmd).takeLast(100)
+                val updatedHist = (t.commandHistory + cmd).takeLast(150)
                 t.copy(commandHistory = updatedHist)
             }
         }
@@ -956,11 +1010,17 @@ class TerminalShellEngine(
             val next = if (clear) parsed else (tab.lines + parsed).takeLast(500)
             tab.copy(lines = next)
         }
+        notifyTabsChanged()
     }
 
     private fun updateTab(tabId: String, transform: (TerminalTabSession) -> TerminalTabSession) {
         _uiState.update { state ->
             state.copy(tabs = state.tabs.map { if (it.id == tabId) transform(it) else it })
         }
+    }
+
+    private fun notifyTabsChanged() {
+        val state = _uiState.value
+        onTabsOrOutputChanged?.invoke(state.tabs, state.activeTabId)
     }
 }

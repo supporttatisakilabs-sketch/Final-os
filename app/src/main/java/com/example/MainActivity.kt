@@ -65,7 +65,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            DeskDroidTheme(accentPreset = preferences.accentPreset) {
+            DeskDroidTheme(
+                isDarkTheme = preferences.isDarkTheme,
+                accentPreset = preferences.accentPreset
+            ) {
                 DesktopShellScreen(
                     viewModel = viewModel,
                     onRequestShutdownExit = { mode ->
@@ -81,7 +84,10 @@ class MainActivity : ComponentActivity() {
             isFocusableInTouchMode = false
             setContent {
                 val preferences by viewModel.preferences.collectAsStateWithLifecycle()
-                DeskDroidTheme(accentPreset = preferences.accentPreset) {
+                DeskDroidTheme(
+                    isDarkTheme = preferences.isDarkTheme,
+                    accentPreset = preferences.accentPreset
+                ) {
                     DesktopMouseOverlayLayer(
                         viewModel = viewModel,
                         targetView = osTargetComposeView

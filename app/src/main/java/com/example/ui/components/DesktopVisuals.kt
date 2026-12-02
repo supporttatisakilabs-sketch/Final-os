@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.StickyNote2
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +64,7 @@ import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoAccent
+import com.example.ui.theme.LocalWin11Palette
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianDeep
 import com.example.ui.theme.WinBlue
@@ -89,6 +92,8 @@ fun appIconForType(type: DesktopAppType): ImageVector = when (type) {
     DesktopAppType.SNIPPING_TOOL -> Icons.Rounded.ContentCut
     DesktopAppType.BITLOCKER_VAULT -> Icons.Rounded.EnhancedEncryption
     DesktopAppType.GROUP_POLICY -> Icons.Rounded.Policy
+    DesktopAppType.CODE_EDITOR -> Icons.Rounded.Code
+    DesktopAppType.STICKY_NOTES -> Icons.Rounded.StickyNote2
 }
 
 fun appColorForType(type: DesktopAppType): Color = when (type) {
@@ -113,6 +118,8 @@ fun appColorForType(type: DesktopAppType): Color = when (type) {
     DesktopAppType.SNIPPING_TOOL -> Color(0xFFF472B6)
     DesktopAppType.BITLOCKER_VAULT -> Color(0xFF34D399)
     DesktopAppType.GROUP_POLICY -> Color(0xFF60CDFF)
+    DesktopAppType.CODE_EDITOR -> Color(0xFF38BDF8)
+    DesktopAppType.STICKY_NOTES -> Color(0xFFFBBF24)
 }
 
 @Composable
@@ -134,7 +141,8 @@ fun DesktopWallpaper(
     variant: Int,
     modifier: Modifier = Modifier
 ) {
-    Box(modifier = modifier.fillMaxSize().background(ObsidianDeep)) {
+    val pal = LocalWin11Palette.current
+    Box(modifier = modifier.fillMaxSize().background(pal.deepBackdrop)) {
         when (variant) {
             0 -> {
                 Image(
@@ -143,6 +151,9 @@ fun DesktopWallpaper(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+                if (!pal.isDark) {
+                    Box(modifier = Modifier.fillMaxSize().background(Color(0x66DCEBFA)))
+                }
             }
             1 -> {
                 Image(
@@ -151,25 +162,34 @@ fun DesktopWallpaper(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+                if (!pal.isDark) {
+                    Box(modifier = Modifier.fillMaxSize().background(Color(0x55E5EFFA)))
+                }
             }
             else -> {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    val colors = if (pal.isDark) {
+                        listOf(Color(0xFF13263E), ObsidianBg, ObsidianDeep)
+                    } else {
+                        listOf(Color(0xFFD6E9FA), Color(0xFFEEF4FB), Color(0xFFE3EDF8))
+                    }
                     drawRect(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFF13263E), ObsidianBg, ObsidianDeep),
+                            colors = colors,
                             center = Offset(size.width * 0.4f, size.height * 0.35f),
                             radius = size.maxDimension * 0.85f
                         )
                     )
+                    val lineColor = if (pal.isDark) Color(0x1460CDFF) else Color(0x200067C0)
                     val step = 44.dp.toPx()
                     var x = 0f
                     while (x < size.width) {
-                        drawLine(Color(0x1460CDFF), Offset(x, 0f), Offset(x, size.height), 1f)
+                        drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), 1f)
                         x += step
                     }
                     var y = 0f
                     while (y < size.height) {
-                        drawLine(Color(0x1460CDFF), Offset(0f, y), Offset(size.width, y), 1f)
+                        drawLine(lineColor, Offset(0f, y), Offset(size.width, y), 1f)
                         y += step
                     }
                 }

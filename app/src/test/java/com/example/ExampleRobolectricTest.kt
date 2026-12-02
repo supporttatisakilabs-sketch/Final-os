@@ -576,4 +576,156 @@ class ExampleRobolectricTest {
         vm.closeTerminalTab(secondTabId)
         assertEquals(1, vm.terminalUiState.value.tabs.size)
     }
+
+    @Test
+    fun `pro desktop overhaul supports 2d icon placement, batch desktop ops, theme toggle, sticky notes, focus, notepad tabs, and code editor`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = DeskDroidViewModel(app)
+
+        // 1. Dark & Light Win11 Mica theme switching
+        assertTrue(vm.preferences.value.isDarkTheme)
+        vm.setIsDarkTheme(false)
+        awaitCondition { !vm.preferences.value.isDarkTheme }
+        vm.setIsDarkTheme(true)
+        awaitCondition { vm.preferences.value.isDarkTheme }
+
+        // 2. Free 2D Desktop Icon Placement & Swap
+        val initialSlots = mapOf(
+            "pc" to com.example.model.DesktopGridSlot(0, 0),
+            "terminal" to com.example.model.DesktopGridSlot(0, 1)
+        )
+        vm.placeDesktopIconAtSlot("pc", 3, 2, initialSlots)
+        awaitCondition {
+            !vm.preferences.value.autoArrangeDesktopIcons &&
+                vm.preferences.value.desktopIconGridPositions["pc"] == com.example.model.DesktopGridSlot(3, 2)
+        }
+        vm.swapDesktopIconSlots(
+            "pc",
+            "terminal",
+            vm.preferences.value.desktopIconGridPositions
+        )
+        awaitCondition {
+            vm.preferences.value.desktopIconGridPositions["pc"] == com.example.model.DesktopGridSlot(0, 1) &&
+                vm.preferences.value.desktopIconGridPositions["terminal"] == com.example.model.DesktopGridSlot(3, 2)
+        }
+
+        // 3. Batch Copy & Compress to ZIP -> Move to Desktop
+        val testDir = File(app.filesDir, "batch_pro_src").apply { mkdirs() }
+        val fileA = File(testDir, "note_a.txt").apply { writeText("Alpha") }
+        val fileB = File(testDir, "note_b.txt").apply { writeText("Beta") }
+        vm.copyPathsToDesktop(listOf(fileA.absolutePath, fileB.absolutePath))
+        awaitCondition {
+            vm.desktopFiles.value.any { it.name == "note_a.txt" } &&
+                vm.desktopFiles.value.any { it.name == "note_b.txt" }
+        }
+        val desktopNotePaths = vm.desktopFiles.value
+            .filter { it.name == "note_a.txt" || it.name == "note_b.txt" }
+            .map { it.path }
+        val desktopDirPath = File(desktopNotePaths.first()).parent!!
+        vm.compressPathsToZip(desktopNotePaths, desktopDirPath)
+        awaitCondition {
+            vm.desktopFiles.value.any { it.name.endsWith(".zip") }
+        }
+
+        // 4. Multi-tab Notepad & DeskCode Editor
+        val initialNoteTabs = vm.notepadTabs.value.size
+        vm.addNotepadTab()
+        assertEquals(initialNoteTabs + 1, vm.notepadTabs.value.size)
+
+        vm.addNewCodeTab("demo.py")
+        val codeTab = vm.codeEditorTabs.value.last()
+        vm.updateCodeTabContent(codeTab.id, "print('DeskDroid Pro')")
+        vm.saveCodeTab(codeTab.id, "demo.py")
+        awaitCondition {
+            val savedPath = vm.codeEditorTabs.value.firstOrNull { it.id == codeTab.id }?.filePath
+            savedPath != null && File(savedPath).exists()
+        }
+
+        // 5. Sticky Notes & Focus Tasks / Sessions
+        vm.addStickyNote(
+            title = "Build Check",
+            content = "Verify release build",
+            color = com.example.model.StickyNoteColor.MINT
+        )
+        awaitCondition { vm.preferences.value.stickyNotes.any { it.title == "Build Check" } }
+        val sticky = vm.preferences.value.stickyNotes.first { it.title == "Build Check" }
+        vm.togglePinStickyNote(sticky.id)
+        awaitCondition {
+            vm.preferences.value.stickyNotes.any { it.id == sticky.id && it.isPinnedToDesktop }
+        }
+
+        vm.addFocusTask("Polish Win11 Shell")
+        awaitCondition { vm.preferences.value.focusTasks.any { it.title == "Polish Win11 Shell" } }
+        vm.recordFocusSessionCompleted()
+        awaitCondition { vm.preferences.value.focusCompletedToday >= 1 }
+    }
+
+    @Test
+    fun `room database persists settings, tabs, terminal sessions, and history across viewmodel recreation`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm1 = DeskDroidViewModel(app)
+
+        assertEquals(10.5f, com.example.model.TerminalUiState().fontSizeSp, 0.01f)
+        assertEquals(10.5f, DesktopPreferencesState().terminalFontSizeSp, 0.01f)
+
+        vm1.setPcUserName("Sakib Workstation")
+        vm1.addNotepadTab()
+        vm1.updateNotepadText("Persisted via Room SQLite")
+
+        vm1.addNewCodeTab("persist_test.kt")
+        val codeTabId = vm1.codeEditorTabs.value.last().id
+        vm1.updateCodeTabContent(codeTabId, "fun main() = println(\"Room\")")
+
+        vm1.ensureTerminalBootstrapped(forceReset = true)
+        awaitCondition(5000L) {
+            vm1.terminalUiState.value.bootstrapStatus == com.example.model.TerminalBootstrapStatus.READY
+        }
+        vm1.adjustTerminalFontSize(-1.0f)
+        vm1.submitTerminalInput("echo ROOM_PERSIST_OK")
+        awaitCondition(4000L) {
+            val tab = vm1.terminalUiState.value.activeTab
+            tab != null && !tab.isRunningProcess &&
+                tab.lines.any { it.rawText.trim() == "ROOM_PERSIST_OK" }
+        }
+        // Allow debounced Room writes to commit before creating a fresh ViewModel instance
+        shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+        Thread.sleep(250)
+
+        val vm2 = DeskDroidViewModel(app)
+        awaitCondition(4000L) {
+            vm2.preferences.value.pcUserName == "Sakib Workstation" &&
+                vm2.notepadTabs.value.any { it.content == "Persisted via Room SQLite" } &&
+                vm2.codeEditorTabs.value.any { it.title == "persist_test.kt" && it.content.contains("println(\"Room\")") } &&
+                kotlin.math.abs(vm2.terminalUiState.value.fontSizeSp - 9.5f) < 0.05f &&
+                vm2.terminalUiState.value.tabs.any { tab ->
+                    tab.lines.any { it.rawText.trim() == "ROOM_PERSIST_OK" } &&
+                        tab.commandHistory.contains("echo ROOM_PERSIST_OK")
+                }
+        }
+    }
+
+    @Test
+    fun `startup skips multi-permission blast and skips storage oobe once user taps skip`() {
+        val defaults = DesktopPreferencesState()
+        assertFalse(defaults.requireMandatoryLockGate)
+        assertFalse(defaults.hasCompletedStorageOobe)
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm1 = DeskDroidViewModel(app)
+
+        // Advance past 1200ms boot splash -> without storage permission & not yet skipped, lands on OOBE_SETUP
+        shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
+        awaitCondition(3000L) { vm1.sessionPhase.value != DesktopSessionPhase.BOOTING }
+
+        vm1.skipStorageOobe()
+        awaitCondition(3000L) {
+            vm1.preferences.value.hasCompletedStorageOobe &&
+                vm1.sessionPhase.value == DesktopSessionPhase.SIGN_IN
+        }
+
+        // Next cold launch skips OOBE directly into SIGN_IN even without camera/mic/location/storage
+        val vm2 = DeskDroidViewModel(app)
+        shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
+        awaitCondition(3000L) { vm2.sessionPhase.value == DesktopSessionPhase.SIGN_IN }
+    }
 }

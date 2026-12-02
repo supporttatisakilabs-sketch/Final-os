@@ -56,9 +56,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.system.VirtualMouseController
-import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassElevated
-import com.example.ui.theme.IceWhite
+import com.example.ui.theme.LocalWin11Palette
 import kotlin.math.roundToInt
 
 @Stable
@@ -105,6 +103,7 @@ fun OsOverlayPortalHost(
 ) {
     if (state.menus.isEmpty() && state.dialogs.isEmpty()) return
 
+    val pal = LocalWin11Palette.current
     val density = LocalDensity.current
     var hostBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
 
@@ -151,13 +150,13 @@ fun OsOverlayPortalHost(
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = GlassElevated,
+                    color = pal.glassElevated,
                     modifier = Modifier
                         .offset { IntOffset(finalX.roundToInt(), finalY.roundToInt()) }
                         .widthIn(min = 180.dp, max = 260.dp)
                         .heightIn(max = (portalMaxHeight * 0.72f))
                         .shadow(16.dp, RoundedCornerShape(8.dp))
-                        .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+                        .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
                         .onSizeChanged { menuSize = it }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -218,6 +217,7 @@ fun OsInWindowDialog(
     }
 
     val dialogBody: @Composable () -> Unit = {
+        val dlgPal = LocalWin11Palette.current
         var snappedOnce by remember(key) { mutableStateOf(false) }
 
         Box(
@@ -232,13 +232,13 @@ fun OsInWindowDialog(
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = GlassElevated,
+                color = dlgPal.glassElevated,
                 modifier = Modifier
                     .padding(24.dp)
                     .widthIn(min = 280.dp, max = 420.dp)
                     .fillMaxWidth()
                     .shadow(24.dp, RoundedCornerShape(12.dp))
-                    .border(1.dp, GlassBorder, RoundedCornerShape(12.dp))
+                    .border(1.dp, dlgPal.glassBorder, RoundedCornerShape(12.dp))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -250,16 +250,16 @@ fun OsInWindowDialog(
                     modifier = Modifier.padding(20.dp)
                 ) {
                     ProvideTextStyle(
-                        MaterialTheme.typography.titleMedium.copy(color = IceWhite)
+                        MaterialTheme.typography.titleMedium.copy(color = dlgPal.textPrimary)
                     ) {
-                        CompositionLocalProvider(LocalContentColor provides IceWhite) {
+                        CompositionLocalProvider(LocalContentColor provides dlgPal.textPrimary) {
                             latestTitle()
                         }
                     }
 
                     latestText?.let { body ->
                         Box(modifier = Modifier.fillMaxWidth()) {
-                            CompositionLocalProvider(LocalContentColor provides IceWhite) {
+                            CompositionLocalProvider(LocalContentColor provides dlgPal.textPrimary) {
                                 body()
                             }
                         }
@@ -351,6 +351,7 @@ fun OsMenuItem(
     trailingContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val pal = LocalWin11Palette.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -363,13 +364,13 @@ fun OsMenuItem(
     ) {
         if (leadingIcon != null) {
             Box(modifier = Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                CompositionLocalProvider(LocalContentColor provides IceWhite) {
+                CompositionLocalProvider(LocalContentColor provides pal.textPrimary) {
                     leadingIcon()
                 }
             }
         }
         Box(modifier = Modifier.weight(1f)) {
-            ProvideTextStyle(MaterialTheme.typography.bodySmall.copy(color = IceWhite)) {
+            ProvideTextStyle(MaterialTheme.typography.bodySmall.copy(color = pal.textPrimary)) {
                 text()
             }
         }

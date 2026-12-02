@@ -4,6 +4,9 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,15 +89,41 @@ fun GalleryMediaWindow(
     onRefresh: () -> Unit,
     onRequestStoragePermission: () -> Unit
 ) {
+    val context = LocalContext.current
     var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Photos, 2=Videos, 3=Audio
     var selectedItem by remember { mutableStateOf<GalleryMediaItem?>(null) }
+    var pickedItems by remember { mutableStateOf<List<GalleryMediaItem>>(emptyList()) }
 
-    val filtered = remember(mediaItems, filterTab) {
+    val visualMediaPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val mapped = uris.map { uri ->
+                val mime = context.contentResolver.getType(uri).orEmpty()
+                val category = if (mime.startsWith("video/")) FileMimeCategory.VIDEO else FileMimeCategory.IMAGE
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Picked Media"
+                GalleryMediaItem(
+                    path = uri.toString(),
+                    name = name,
+                    category = category,
+                    sizeBytes = 0L,
+                    lastModified = System.currentTimeMillis()
+                )
+            }
+            pickedItems = (mapped + pickedItems).distinctBy { it.path }
+        }
+    }
+
+    val combinedMedia = remember(pickedItems, mediaItems) {
+        (pickedItems + mediaItems).distinctBy { it.path }
+    }
+
+    val filtered = remember(combinedMedia, filterTab) {
         when (filterTab) {
-            1 -> mediaItems.filter { it.category == FileMimeCategory.IMAGE }
-            2 -> mediaItems.filter { it.category == FileMimeCategory.VIDEO }
-            3 -> mediaItems.filter { it.category == FileMimeCategory.AUDIO }
-            else -> mediaItems
+            1 -> combinedMedia.filter { it.category == FileMimeCategory.IMAGE }
+            2 -> combinedMedia.filter { it.category == FileMimeCategory.VIDEO }
+            3 -> combinedMedia.filter { it.category == FileMimeCategory.AUDIO }
+            else -> combinedMedia
         }
     }
 
@@ -166,8 +196,9 @@ fun GalleryMediaWindow(
                 when (active.category) {
                     FileMimeCategory.IMAGE -> {
                         var zoomScale by remember(active.path) { mutableFloatStateOf(1f) }
+                        val imageModel: Any = if (active.path.startsWith("content://")) Uri.parse(active.path) else File(active.path)
                         AsyncImage(
-                            model = File(active.path),
+                            model = imageModel,
                             contentDescription = active.name,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
@@ -181,13 +212,14 @@ fun GalleryMediaWindow(
                         )
                     }
                     FileMimeCategory.VIDEO -> {
+                        val videoUri = if (active.path.startsWith("content://")) Uri.parse(active.path) else Uri.fromFile(File(active.path))
                         AndroidView(
                             factory = { ctx ->
                                 VideoView(ctx).apply {
                                     val mc = MediaController(ctx)
                                     mc.setAnchorView(this)
                                     setMediaController(mc)
-                                    setVideoURI(Uri.fromFile(File(active.path)))
+                                    setVideoURI(videoUri)
                                     setOnPreparedListener { mp ->
                                         mp.isLooping = false
                                         start()
@@ -213,7 +245,7 @@ fun GalleryMediaWindow(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
-                        "All (${mediaItems.size})",
+                        "All (${combinedMedia.size})",
                         "Photos",
                         "Videos",
                         "Audio"
@@ -226,9 +258,18 @@ fun GalleryMediaWindow(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Win11FluentButton(
+                        text = "Pick Media",
+                        isPrimary = false,
+                        onClick = {
+                            visualMediaPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        }
+                    )
                     if (!hasStoragePermission) {
                         Win11FluentButton(
-                            text = "Grant Storage",
+                            text = "Allow Full Storage",
                             isPrimary = true,
                             onClick = onRequestStoragePermission
                         )
@@ -252,9 +293,19 @@ fun GalleryMediaWindow(
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = if (hasStoragePermission) "No media files found in storage folders."
-                            else "Grant Photos/Media or All Files access to browse your device gallery inside DeskDroid OS.",
+                            else "Use 'Pick Media' without permissions, or Allow Full Storage to browse all folders.",
                             style = MaterialTheme.typography.bodySmall,
                             color = CoolGray
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Win11FluentButton(
+                            text = "Pick Photos / Videos",
+                            isPrimary = true,
+                            onClick = {
+                                visualMediaPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                )
+                            }
                         )
                     }
                 }
@@ -286,7 +337,7 @@ fun GalleryMediaWindow(
                             ) {
                                 when (item.category) {
                                     FileMimeCategory.IMAGE -> AsyncImage(
-                                        model = File(item.path),
+                                        model = if (item.path.startsWith("content://")) Uri.parse(item.path) else File(item.path),
                                         contentDescription = item.name,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()

@@ -22,9 +22,9 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.OpenWith
@@ -45,6 +45,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -53,16 +54,11 @@ import androidx.compose.ui.unit.sp
 import com.example.model.DesktopWindow
 import com.example.model.DragPayload
 import com.example.model.WindowSnapMode
-import com.example.ui.theme.AmberWarning
-import com.example.ui.theme.CoolGray
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.EmeraldSuccess
-import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassElevated
-import com.example.ui.theme.IceWhite
+import com.example.ui.theme.LocalWin11Palette
 import com.example.ui.theme.ShutdownRed
 import com.example.ui.theme.WinBlue
-import com.example.ui.theme.WinControlFill
 import kotlin.math.roundToInt
 
 @Composable
@@ -98,6 +94,7 @@ fun MarqueeSelectionOverlay(
     workspaceBounds: Rect
 ) {
     if (marqueeRect == null) return
+    val pal = LocalWin11Palette.current
     val density = LocalDensity.current
     val leftPx = (marqueeRect.left - workspaceBounds.left).coerceAtLeast(0f)
     val topPx = (marqueeRect.top - workspaceBounds.top).coerceAtLeast(0f)
@@ -109,9 +106,62 @@ fun MarqueeSelectionOverlay(
             .offset { IntOffset(leftPx.roundToInt(), topPx.roundToInt()) }
             .width(widthDp)
             .height(heightDp)
-            .background(WinBlue.copy(alpha = 0.24f))
-            .border(1.dp, CyanAccent.copy(alpha = 0.90f))
+            .background(pal.accent.copy(alpha = 0.22f))
+            .border(1.2.dp, pal.accent.copy(alpha = 0.92f))
     )
+}
+
+@Composable
+fun DesktopDropHotZoneBanner(
+    visible: Boolean,
+    isHovered: Boolean,
+    payloadLabel: String,
+    modifier: Modifier = Modifier
+) {
+    if (!visible) return
+    val pal = LocalWin11Palette.current
+    val accent = if (isHovered) EmeraldSuccess else pal.accent
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (isHovered) {
+            if (pal.isDark) Color(0xEE112D21) else Color(0xF2DCFCE7)
+        } else {
+            pal.glassElevated
+        },
+        modifier = modifier
+            .padding(top = 8.dp)
+            .shadow(14.dp, RoundedCornerShape(10.dp))
+            .border(1.5.dp, accent, RoundedCornerShape(10.dp))
+            .testTag("desktop_drop_hot_zone")
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.DesktopWindows,
+                contentDescription = "Drop onto Desktop",
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+            Column {
+                Text(
+                    text = if (isHovered) "Release to place '$payloadLabel' on Desktop" else "Drop here to send '$payloadLabel' to Desktop",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = pal.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Copy, Move, or Create Desktop Shortcut",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    color = if (isHovered) EmeraldSuccess else pal.textSecondary
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -122,6 +172,7 @@ fun Win11SnapLayoutsPopup(
     onSelectSnapMode: (WindowSnapMode) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val pal = LocalWin11Palette.current
     val density = LocalDensity.current
     val popupWpx = with(density) { 196.dp.toPx() }
     val rawLeft = anchorRect.right - workspaceBounds.left - popupWpx + 8f
@@ -131,7 +182,7 @@ fun Win11SnapLayoutsPopup(
 
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = GlassElevated,
+        color = pal.glassElevated,
         modifier = Modifier
             .offset {
                 IntOffset(
@@ -141,13 +192,13 @@ fun Win11SnapLayoutsPopup(
             }
             .width(196.dp)
             .shadow(12.dp, RoundedCornerShape(8.dp))
-            .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+            .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.padding(10.dp)
         ) {
-            Text("Snap Layouts", style = MaterialTheme.typography.labelSmall, color = CoolGray)
+            Text("Snap Layouts", style = MaterialTheme.typography.labelSmall, color = pal.textSecondary)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 SnapTilePreview(
                     label = "Left 50%",
@@ -255,12 +306,13 @@ private fun SnapTilePreview(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val pal = LocalWin11Palette.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .clip(RoundedCornerShape(5.dp))
-            .background(if (active) WinBlue.copy(alpha = 0.30f) else WinControlFill)
-            .border(1.dp, if (active) CyanAccent else GlassBorder, RoundedCornerShape(5.dp))
+            .background(if (active) pal.accent.copy(alpha = 0.22f) else pal.controlFill)
+            .border(1.dp, if (active) pal.accent else pal.glassBorder, RoundedCornerShape(5.dp))
             .clickable(onClick = onClick)
             .padding(6.dp)
     ) {
@@ -269,8 +321,8 @@ private fun SnapTilePreview(
                 .fillMaxWidth()
                 .height(22.dp)
                 .clip(RoundedCornerShape(3.dp))
-                .background(Color(0xFF1A1D22))
-                .border(0.8.dp, GlassBorder, RoundedCornerShape(3.dp))
+                .background(pal.glassSurface)
+                .border(0.8.dp, pal.glassBorder, RoundedCornerShape(3.dp))
                 .padding(2.dp)
         ) {
             Row(modifier = Modifier.fillMaxSize()) {
@@ -282,7 +334,7 @@ private fun SnapTilePreview(
                         .weight((fillFractionEnd - fillFractionStart).coerceAtLeast(0.1f))
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(2.dp))
-                        .background(if (active) CyanAccent else CyanAccent.copy(alpha = 0.65f))
+                        .background(if (active) pal.accent else pal.accent.copy(alpha = 0.65f))
                 )
                 if (fillFractionEnd < 1f) {
                     Spacer(modifier = Modifier.weight(1f - fillFractionEnd))
@@ -290,7 +342,7 @@ private fun SnapTilePreview(
             }
         }
         Spacer(modifier = Modifier.height(3.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = IceWhite, maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = pal.textPrimary, maxLines = 1)
     }
 }
 
@@ -302,6 +354,7 @@ fun Win11TaskbarLivePreviewPopup(
     onFocusOrRestore: () -> Unit,
     onClose: () -> Unit
 ) {
+    val pal = LocalWin11Palette.current
     val density = LocalDensity.current
     val cardWpx = with(density) { 188.dp.toPx() }
     val cardHpx = with(density) { 96.dp.toPx() }
@@ -312,12 +365,12 @@ fun Win11TaskbarLivePreviewPopup(
 
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = GlassElevated,
+        color = pal.glassElevated,
         modifier = Modifier
             .offset { IntOffset(rawLeft.coerceIn(8f, maxLeft).roundToInt(), topPx.roundToInt()) }
             .width(188.dp)
             .shadow(12.dp, RoundedCornerShape(8.dp))
-            .border(1.dp, GlassBorder, RoundedCornerShape(8.dp))
+            .border(1.dp, pal.glassBorder, RoundedCornerShape(8.dp))
             .clickable(onClick = onFocusOrRestore)
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
@@ -337,7 +390,7 @@ fun Win11TaskbarLivePreviewPopup(
                     Text(
                         text = window.title,
                         style = MaterialTheme.typography.labelSmall,
-                        color = IceWhite,
+                        color = pal.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -353,13 +406,13 @@ fun Win11TaskbarLivePreviewPopup(
                     .fillMaxWidth()
                     .height(42.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(Color(0xFF1B1F26))
-                    .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+                    .background(pal.glassSurface)
+                    .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
             ) {
                 Text(
                     text = if (window.isMinimized) "Minimized • Click to restore" else "${window.snapMode.name} • Click to focus",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                    color = CyanAccent
+                    color = pal.accent
                 )
             }
         }
@@ -372,21 +425,22 @@ fun CursorHoverTooltipOverlay(
     anchorRect: Rect,
     workspaceBounds: Rect
 ) {
+    val pal = LocalWin11Palette.current
     val density = LocalDensity.current
     val rawLeft = (anchorRect.left - workspaceBounds.left).coerceIn(8f, (workspaceBounds.width - with(density) { 180.dp.toPx() }).coerceAtLeast(8f))
     val rawTop = (anchorRect.top - workspaceBounds.top - with(density) { 30.dp.toPx() }).coerceAtLeast(8f)
 
     Surface(
         shape = RoundedCornerShape(4.dp),
-        color = Color(0xEE181B20),
+        color = pal.glassElevated,
         modifier = Modifier
             .offset { IntOffset(rawLeft.roundToInt(), rawTop.roundToInt()) }
-            .border(1.dp, GlassBorder, RoundedCornerShape(4.dp))
+            .border(1.dp, pal.glassBorder, RoundedCornerShape(4.dp))
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = IceWhite,
+            color = pal.textPrimary,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         )
     }
@@ -400,19 +454,22 @@ fun DragPayloadGhostPill(
     hoveredDropFolderLabel: String?,
     workspaceBounds: Rect
 ) {
+    val pal = LocalWin11Palette.current
     val localX = (cursorPosition.x - workspaceBounds.left + 14f).coerceIn(4f, (workspaceBounds.width - 140f).coerceAtLeast(4f))
     val localY = (cursorPosition.y - workspaceBounds.top + 14f).coerceIn(4f, (workspaceBounds.height - 54f).coerceAtLeast(4f))
 
     val actionHint = when {
         hoveredDropFolderLabel != null -> "Drop into $hoveredDropFolderLabel"
-        isOverDesktop && payload is DragPayload.FileOrFolder -> "Drop on Desktop (Copy / Move / Shortcut)"
+        isOverDesktop && (payload is DragPayload.FileOrFolder || payload is DragPayload.MultipleFiles) ->
+            "Drop on Desktop (Copy / Move / Shortcut)"
         isOverDesktop && payload is DragPayload.InstalledApp -> "Pin to Desktop"
         isOverDesktop && payload is DragPayload.DesktopIconReorder -> "Move / Reorder Icon"
-        else -> "Drag to Desktop or Folder"
+        else -> "Drag to Desktop or Hot Zone"
     }
 
     val icon = when (payload) {
         is DragPayload.FileOrFolder -> if (payload.item.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile
+        is DragPayload.MultipleFiles -> Icons.Rounded.FileCopy
         is DragPayload.PinnedFileShortcut -> if (payload.shortcut.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile
         is DragPayload.InstalledApp -> Icons.Rounded.Apps
         is DragPayload.BuiltInApp -> appIconForType(payload.appType)
@@ -421,31 +478,31 @@ fun DragPayloadGhostPill(
 
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = Color(0xEB1B212C),
+        color = pal.glassElevated,
         modifier = Modifier
             .offset { IntOffset(localX.roundToInt(), localY.roundToInt()) }
             .shadow(10.dp, RoundedCornerShape(8.dp))
-            .border(1.2.dp, CyanAccent, RoundedCornerShape(8.dp))
+            .border(1.2.dp, pal.accent, RoundedCornerShape(8.dp))
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(18.dp))
+            Icon(icon, contentDescription = null, tint = pal.accent, modifier = Modifier.size(18.dp))
             Column {
                 Text(
                     text = payload.label,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = IceWhite,
+                    color = pal.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = actionHint,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                    color = if (isOverDesktop || hoveredDropFolderLabel != null) EmeraldSuccess else CyanAccent,
+                    color = if (isOverDesktop || hoveredDropFolderLabel != null) EmeraldSuccess else pal.accent,
                     maxLines = 1
                 )
             }
@@ -458,9 +515,10 @@ fun RepositionMouseBanner(
     onDone: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val pal = LocalWin11Palette.current
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = Color(0xF015241D),
+        color = if (pal.isDark) Color(0xF015241D) else Color(0xF5ECFDF5),
         modifier = modifier
             .padding(top = 12.dp)
             .shadow(12.dp, RoundedCornerShape(8.dp))
@@ -473,8 +531,8 @@ fun RepositionMouseBanner(
         ) {
             Icon(Icons.Rounded.OpenWith, contentDescription = null, tint = EmeraldSuccess, modifier = Modifier.size(18.dp))
             Column {
-                Text("Reposition Mouse Mode", style = MaterialTheme.typography.labelMedium, color = IceWhite, fontWeight = FontWeight.SemiBold)
-                Text("Drag mouse anywhere (or use bottom grip when unlocked)", style = MaterialTheme.typography.labelSmall, color = CoolGray)
+                Text("Reposition Mouse Mode", style = MaterialTheme.typography.labelMedium, color = pal.textPrimary, fontWeight = FontWeight.SemiBold)
+                Text("Drag mouse anywhere (or use bottom grip when unlocked)", style = MaterialTheme.typography.labelSmall, color = pal.textSecondary)
             }
             Win11FluentButton(
                 text = "Done",
@@ -495,12 +553,14 @@ fun DesktopDropChoiceDialog(
     onCreateShortcut: () -> Unit,
     onCancel: () -> Unit
 ) {
+    val pal = LocalWin11Palette.current
     val targetTitle = targetFolderName ?: "Desktop"
+    val isBatch = payload is DragPayload.MultipleFiles
     OsInWindowDialog(
         onDismissRequest = onCancel,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.DesktopWindows, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.DesktopWindows, contentDescription = null, tint = pal.accent, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Drop onto $targetTitle", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -510,26 +570,26 @@ fun DesktopDropChoiceDialog(
                 Text(
                     text = "Choose how to place '${payload.label}' in $targetTitle:",
                     style = MaterialTheme.typography.bodySmall,
-                    color = CoolGray
+                    color = pal.textSecondary
                 )
-                HorizontalDivider(color = GlassBorder)
+                HorizontalDivider(color = pal.glassBorder)
                 Win11FluentButton(
-                    text = "Copy here",
+                    text = if (isBatch) "Copy all here" else "Copy here",
                     icon = Icons.Rounded.ContentCopy,
                     isPrimary = true,
                     onClick = onCopyHere,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Win11FluentButton(
-                    text = "Move here",
+                    text = if (isBatch) "Move all here" else "Move here",
                     icon = Icons.Rounded.DriveFileMove,
                     isPrimary = false,
                     onClick = onMoveHere,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (targetFolderName == null && payload is DragPayload.FileOrFolder) {
+                if (targetFolderName == null && (payload is DragPayload.FileOrFolder || payload is DragPayload.MultipleFiles)) {
                     Win11FluentButton(
-                        text = "Create shortcut on Desktop",
+                        text = if (isBatch) "Create shortcuts on Desktop" else "Create shortcut on Desktop",
                         icon = Icons.Rounded.PushPin,
                         isPrimary = false,
                         onClick = onCreateShortcut,
