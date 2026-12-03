@@ -3297,6 +3297,14 @@ class DeskDroidViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         super.onCleared()
+        if (hasUserEditedTerminal) {
+            val state = terminalEngine.uiState.value
+            if (state.tabs.isNotEmpty()) {
+                kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { prefsRepo.saveTerminalTabs(state.tabs, state.activeTabId) }
+                }
+            }
+        }
         terminalEngine.shutdown()
     }
 

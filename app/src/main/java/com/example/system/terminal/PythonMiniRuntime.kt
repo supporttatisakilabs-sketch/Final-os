@@ -141,6 +141,7 @@ class PythonMiniRuntime(private val pkgManager: TermuxPackageManager) {
                 pkgManager.getOkHttpClient().newCall(whlReq).execute().use { wResp ->
                     val bytes = wResp.body?.bytes() ?: error("Empty wheel")
                     var count = 0
+                    val installedFiles = mutableListOf<String>()
                     ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
                         var entry = zis.nextEntry
                         while (entry != null) {
@@ -151,13 +152,32 @@ class PythonMiniRuntime(private val pkgManager: TermuxPackageManager) {
                                 else {
                                     dest.parentFile?.mkdirs()
                                     dest.writeBytes(zis.readBytes())
+                                    installedFiles.add(dest.absolutePath)
                                     count++
                                 }
                             }
                             entry = zis.nextEntry
                         }
                     }
-                    ToolOutput(listOf(AnsiParser.green("Successfully installed $pkgName-$version ($count pure-Python files into site-packages)")))
+                    kotlinx.coroutines.runBlocking {
+                        pkgManager.dbStore.upsertPackage(
+                            com.example.model.TermuxPackageInfo(
+                                name = "pip-${pkgName.lowercase()}",
+                                version = version,
+                                installedVersion = version,
+                                section = "python-pip",
+                                description = "Python pip package: $pkgName",
+                                sizeKb = (bytes.size / 1024).coerceAtLeast(1),
+                                installedSizeKb = (bytes.size / 512).coerceAtLeast(1),
+                                provides = listOf(pkgName),
+                                homepage = url,
+                                executionKind = com.example.model.TermuxExecutionKind.BUILTIN_ENGINE,
+                                isInstalled = true,
+                                installedFiles = installedFiles.take(120)
+                            )
+                        )
+                    }
+                    ToolOutput(listOf(AnsiParser.green("Successfully installed $pkgName-$version ($count files, saved in Room DB)")))
                 }
             }
         }.getOrElse { err ->

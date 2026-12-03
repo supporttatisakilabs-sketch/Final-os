@@ -260,6 +260,36 @@ class TerminalParityRobolectricTest {
         }
     }
 
+    @Test
+    fun `clean terminal has compact 3-line banner, DeskDroid OS prompt, Yn confirmation, and drawer command`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = DeskDroidViewModel(app)
+        vm.ensureTerminalBootstrapped(forceReset = true)
+        awaitCondition { vm.terminalUiState.value.bootstrapStatus == TerminalBootstrapStatus.READY }
+
+        val initialTab = vm.terminalUiState.value.activeTab!!
+        assertTrue("Expected compact 2-3 line banner, got ${initialTab.lines.size}", initialTab.lines.size in 2..3)
+        assertTrue("Expected compact hint flag on welcome lines", initialTab.lines.all { it.isCompactHint })
+        assertTrue("Expected DeskDroid OS $ prompt, got '${initialTab.promptLabel}'", initialTab.promptLabel.contains("DeskDroid OS") && initialTab.promptLabel.trimEnd().endsWith("$"))
+
+        // pkg install without -y should keep [Y/n] confirmation prompt, then persist in Room DB
+        vm.submitTerminalInput("pkg install tree")
+        awaitCondition { vm.terminalUiState.value.activeTab?.awaitingStdinPrompt?.contains("[Y/n]") == true }
+        vm.submitTerminalInput("y")
+        awaitCondition {
+            val tab = vm.terminalUiState.value.activeTab
+            tab != null && !tab.isRunningProcess &&
+                tab.awaitingStdinPrompt == null &&
+                vm.terminalEngine.packageManager.isCommandAvailable("tree")
+        }
+
+        // 'packages' command opens inspector drawer without needing a top bar
+        vm.submitTerminalInput("packages")
+        awaitCondition { vm.terminalUiState.value.requestedDrawerTab == "PACKAGES" }
+        vm.submitTerminalInput("packages")
+        awaitCondition { vm.terminalUiState.value.requestedDrawerTab == null }
+    }
+
     private fun buildSingleFileTar(path: String, content: ByteArray): ByteArray {
         val header = ByteArray(512)
         val nameBytes = path.toByteArray(StandardCharsets.UTF_8)

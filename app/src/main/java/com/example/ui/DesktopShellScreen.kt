@@ -1666,7 +1666,8 @@ fun DesktopShellScreen(
                                             onRemoveEnvVar = { k -> viewModel.removeTerminalEnvVar(k) },
                                             onUpsertAlias = { n, c -> viewModel.upsertTerminalAlias(n, c) },
                                             onRemoveAlias = { n -> viewModel.removeTerminalAlias(n) },
-                                            onClearHistory = { viewModel.clearTerminalHistory() }
+                                            onClearHistory = { viewModel.clearTerminalHistory() },
+                                            onDismissRequestedDrawer = { viewModel.terminalEngine.requestDrawerTab(null) }
                                         )
                                         DesktopAppType.SETTINGS -> SettingsWindow(
                                             preferences = preferences,

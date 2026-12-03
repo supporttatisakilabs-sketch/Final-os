@@ -132,9 +132,10 @@ class TerminalShellEngine(
         val persistedAliases = dbStore.getAliasesBlocking()
         val aliases = (loadAliasesFromBashrc() + persistedAliases).toMutableMap()
         val persistedEnv = dbStore.getEnvVarsBlocking()
-        savedTabs.forEach { tab ->
+        val restoredWithCleanPrompts = savedTabs.map { tab ->
             val dir = File(tab.cwd).takeIf { it.exists() && it.isDirectory }
                 ?: packageManager.homeDir.apply { mkdirs() }
+            val disp = packageManager.toDisplayCwd(dir)
             if (!sessionRuntime.containsKey(tab.id)) {
                 val env = buildDefaultEnvVars(dir)
                 env.putAll(persistedEnv)
@@ -145,11 +146,16 @@ class TerminalShellEngine(
                     aliases = aliases.toMutableMap()
                 )
             }
+            tab.copy(
+                displayCwd = disp,
+                promptLabel = buildPromptLabel(tab.profile, disp)
+            )
         }
-        val activeId = savedTabs.firstOrNull { it.id == savedActiveTabId }?.id ?: savedTabs.first().id
+        val activeId = restoredWithCleanPrompts.firstOrNull { it.id == savedActiveTabId }?.id
+            ?: restoredWithCleanPrompts.first().id
         _uiState.update {
             it.copy(
-                tabs = savedTabs,
+                tabs = restoredWithCleanPrompts,
                 activeTabId = activeId,
                 fontSizeSp = clampedFont
             )
@@ -207,10 +213,15 @@ class TerminalShellEngine(
                 } else false
 
                 val catalog = dbStore.getAllPackages()
-                val mode = if (prootVerified) TermuxEngineMode.NATIVE_PROOT else TermuxEngineMode.BUILTIN_ENGINE
+                val savedEnginePref = dbStore.getEnvVars()["DESKDROID_ENGINE_MODE"]
+                val mode = when {
+                    savedEnginePref == TermuxEngineMode.BUILTIN_ENGINE.name -> TermuxEngineMode.BUILTIN_ENGINE
+                    prootVerified -> TermuxEngineMode.NATIVE_PROOT
+                    else -> TermuxEngineMode.BUILTIN_ENGINE
+                }
                 val nativeStatus = when {
-                    prootVerified -> "Native PRoot active (${nativeRuntime.termuxArch()})"
-                    nativeReady -> "Bootstrap extracted; kernel blocked execve() -> Built-in Engine active"
+                    mode == TermuxEngineMode.NATIVE_PROOT -> "Native PRoot active (${nativeRuntime.termuxArch()})"
+                    nativeReady -> "Built-in Engine active (PRoot available)"
                     else -> "Built-in Engine active (Native PRoot rootfs not downloaded)"
                 }
                 _uiState.update {
@@ -243,6 +254,7 @@ class TerminalShellEngine(
     fun toggleEngineMode() {
         val current = _uiState.value.engineMode
         if (current == TermuxEngineMode.NATIVE_PROOT) {
+            scope.launch { dbStore.setEnvVar("DESKDROID_ENGINE_MODE", TermuxEngineMode.BUILTIN_ENGINE.name) }
             _uiState.update {
                 it.copy(
                     engineMode = TermuxEngineMode.BUILTIN_ENGINE,
@@ -264,6 +276,7 @@ class TerminalShellEngine(
             }
             val works = withContext(Dispatchers.IO) { nativeRuntime.verifyPRootExecWorks() }
             if (works) {
+                dbStore.setEnvVar("DESKDROID_ENGINE_MODE", TermuxEngineMode.NATIVE_PROOT.name)
                 _uiState.update {
                     it.copy(
                         engineMode = TermuxEngineMode.NATIVE_PROOT,
@@ -281,6 +294,10 @@ class TerminalShellEngine(
                 }
             }
         }
+    }
+
+    fun requestDrawerTab(tabName: String?) {
+        _uiState.update { it.copy(requestedDrawerTab = tabName) }
     }
 
     fun triggerNativeBootstrapInstall() {
@@ -413,7 +430,7 @@ class TerminalShellEngine(
             cwd = startCwd.absolutePath,
             displayCwd = displayCwd,
             promptLabel = buildPromptLabel(profile, displayCwd),
-            lines = banner.map { AnsiParser.parseLine(it) },
+            lines = banner.map { AnsiParser.parseLine(it).copy(isCompactHint = true) },
             commandHistory = _uiState.value.tabs.firstOrNull()?.commandHistory.orEmpty()
         )
         _uiState.update { state ->
@@ -699,6 +716,7 @@ class TerminalShellEngine(
             } finally {
                 refreshPackageCounts()
                 updateTab(tabId) { it.copy(isRunningProcess = false, runningCommandLabel = "") }
+                notifyTabsChanged()
             }
         }
         rt.activeJob = job
@@ -803,6 +821,19 @@ class TerminalShellEngine(
         when (verb) {
             "clear", "cls" -> {
                 updateTab(tabId) { it.copy(lines = emptyList()) }
+                return SingleCmdResult(emptyList(), 0)
+            }
+            "packages", "drawer", "inspector" -> {
+                val target = if (_uiState.value.requestedDrawerTab == "PACKAGES") null else "PACKAGES"
+                requestDrawerTab(target)
+                return SingleCmdResult(emptyList(), 0)
+            }
+            "newtab" -> {
+                openNewTab(TerminalProfile.TERMUX_BASH)
+                return SingleCmdResult(emptyList(), 0)
+            }
+            "extrakeys", "keys" -> {
+                toggleExtraKeysBar()
                 return SingleCmdResult(emptyList(), 0)
             }
             "exit" -> {
@@ -1223,31 +1254,25 @@ class TerminalShellEngine(
 
     private fun buildWelcomeBanner(profile: TerminalProfile): List<String> = when (profile) {
         TerminalProfile.TERMUX_BASH -> listOf(
-            AnsiParser.bold(AnsiParser.cyan("Welcome to Termux!  [DeskDroid Room-Backed Windows Terminal]")),
-            "",
-            "Packages & PRoot:  Open the Packages drawer for 2,500+ live Termux packages & PRoot.",
-            "  * Sync / Install: ${AnsiParser.green("pkg update")}  |  ${AnsiParser.green("pkg install <pkg>")}",
-            "  * Runtimes:       ${AnsiParser.green("python3")}, ${AnsiParser.green("node")}, ${AnsiParser.green("git")}, ${AnsiParser.green("sqlite3")}, ${AnsiParser.green("jq")}, ${AnsiParser.green("bash *.sh")}",
-            "  * Termux API:     ${AnsiParser.green("termux-battery-status")}, ${AnsiParser.green("termux-clipboard-get/set")}, ${AnsiParser.green("termux-toast")}",
-            "Storage bridge:     ${AnsiParser.cyan("~/storage/shared")} -> /sdcard",
-            ""
+            AnsiParser.cyan("DeskDroid OS") + AnsiParser.dim(" • Termux Room Terminal"),
+            AnsiParser.dim("Auto-saved in Room DB (pkg, env, alias, tabs)  |  ~/storage/shared"),
+            AnsiParser.dim("Commands: pkg, python3, node, git, packages, clear, help")
         )
         TerminalProfile.ANDROID_SH -> listOf(
-            AnsiParser.green("Android System Shell (/system/bin/sh + Toybox)"),
-            AnsiParser.dim("Connected to DeskDroid OS storage & real Android shell."),
-            ""
+            AnsiParser.green("DeskDroid OS") + AnsiParser.dim(" • Android Shell (/system/bin/sh)")
         )
         TerminalProfile.WINDOWS_CMD -> listOf(
-            "Microsoft Windows [Version 11.0.26100.1]",
-            "(c) DeskDroid OS Workstation Shell. Type 'help' or 'pkg list-all'.",
-            ""
+            AnsiParser.cyan("DeskDroid OS") + AnsiParser.dim(" • Command Prompt [11.0.26100]  |  help")
         )
     }
 
     private fun buildPromptLabel(profile: TerminalProfile, displayCwd: String): String = when (profile) {
-        TerminalProfile.TERMUX_BASH -> "${AnsiParser.green("u0_a@deskdroid")}:${AnsiParser.blue(displayCwd)}\$ "
-        TerminalProfile.ANDROID_SH -> "${AnsiParser.cyan("android")}:$displayCwd\$ "
-        TerminalProfile.WINDOWS_CMD -> "C:\\Users\\Admin\\${displayCwd.removePrefix("~/").replace('/', '\\')}> "
+        TerminalProfile.TERMUX_BASH -> {
+            if (displayCwd == "~") "${AnsiParser.green("DeskDroid OS")} \$ "
+            else "${AnsiParser.green("DeskDroid OS")} ${AnsiParser.blue(displayCwd)} \$ "
+        }
+        TerminalProfile.ANDROID_SH -> "${AnsiParser.cyan("DeskDroid OS")} ${AnsiParser.dim(displayCwd)} \$ "
+        TerminalProfile.WINDOWS_CMD -> "DeskDroid OS ${displayCwd.removePrefix("~/").replace('/', '\\')}> "
     }
 
     private fun buildHelpLines(): List<String> = listOf(

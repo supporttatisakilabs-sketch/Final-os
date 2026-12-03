@@ -44,7 +44,8 @@ data class AnsiTerminalLine(
     val id: String,
     val spans: List<AnsiSpan>,
     val rawText: String,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val isCompactHint: Boolean = false
 )
 
 data class TermuxPackageInfo(
@@ -126,7 +127,8 @@ data class TerminalUiState(
     val ctrlLocked: Boolean = false,
     val altArmed: Boolean = false,
     val altLocked: Boolean = false,
-    val autocompleteSuggestions: List<String> = emptyList()
+    val autocompleteSuggestions: List<String> = emptyList(),
+    val requestedDrawerTab: String? = null
 ) {
     val activeTab: TerminalTabSession?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()

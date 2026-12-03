@@ -955,6 +955,7 @@ class DesktopPreferencesRepository(private val context: Context) {
                 obj.put("id", line.id)
                 obj.put("raw", line.rawText)
                 obj.put("ts", line.timestamp)
+                if (line.isCompactHint) obj.put("h", true)
                 val spansArr = JSONArray()
                 line.spans.forEach { sp ->
                     val sObj = JSONObject()
@@ -1006,7 +1007,8 @@ class DesktopPreferencesRepository(private val context: Context) {
                     } else {
                         listOf(AnsiSpan(raw))
                     }
-                    out.add(AnsiTerminalLine(id = id, spans = spans, rawText = raw, timestamp = ts))
+                    val isHint = obj.optBoolean("h", false)
+                    out.add(AnsiTerminalLine(id = id, spans = spans, rawText = raw, timestamp = ts, isCompactHint = isHint))
                 }
                 out
             }.getOrDefault(emptyList())

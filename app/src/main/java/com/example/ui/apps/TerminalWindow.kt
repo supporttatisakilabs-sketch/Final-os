@@ -6,7 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,37 +20,20 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowDropDown
-import androidx.compose.material.icons.rounded.ClearAll
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.ZoomIn
-import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -67,6 +50,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -88,8 +73,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AnsiTerminalLine
@@ -98,14 +83,11 @@ import com.example.model.TerminalBootstrapStatus
 import com.example.model.TerminalProfile
 import com.example.model.TerminalTabSession
 import com.example.model.TerminalUiState
-import com.example.model.TermuxEngineMode
 import com.example.system.terminal.AnsiParser
-import com.example.ui.components.Win11PivotTab
 import com.example.ui.theme.CoolGray
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.GlassBorder
-import com.example.ui.theme.GlassElevated
 import com.example.ui.theme.IceWhite
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ObsidianDeep
@@ -147,7 +129,8 @@ fun TerminalWindow(
     onRemoveEnvVar: (String) -> Unit = {},
     onUpsertAlias: (String, String) -> Unit = { _, _ -> },
     onRemoveAlias: (String) -> Unit = {},
-    onClearHistory: () -> Unit = {}
+    onClearHistory: () -> Unit = {},
+    onDismissRequestedDrawer: () -> Unit = {}
 ) {
     LaunchedEffect(Unit) {
         onEnsureBootstrapped(false)
@@ -156,46 +139,29 @@ fun TerminalWindow(
     var showInspectorDrawer by remember { mutableStateOf(false) }
     var activeInspectorTab by remember { mutableStateOf(TerminalInspectorTab.PACKAGES) }
 
+    LaunchedEffect(uiState.requestedDrawerTab) {
+        when (uiState.requestedDrawerTab) {
+            "PACKAGES" -> {
+                activeInspectorTab = TerminalInspectorTab.PACKAGES
+                showInspectorDrawer = true
+            }
+            "ENV_ALIAS" -> {
+                activeInspectorTab = TerminalInspectorTab.ENV_ALIAS
+                showInspectorDrawer = true
+            }
+            "HISTORY" -> {
+                activeInspectorTab = TerminalInspectorTab.HISTORY
+                showInspectorDrawer = true
+            }
+            else -> showInspectorDrawer = false
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianDeep)
     ) {
-        TerminalTabStrip(
-            uiState = uiState,
-            showInspectorDrawer = showInspectorDrawer,
-            activeInspectorTab = activeInspectorTab,
-            onTogglePackagesDrawer = {
-                if (showInspectorDrawer && activeInspectorTab == TerminalInspectorTab.PACKAGES) {
-                    showInspectorDrawer = false
-                } else {
-                    activeInspectorTab = TerminalInspectorTab.PACKAGES
-                    showInspectorDrawer = true
-                }
-            },
-            onToggleHistoryDrawer = {
-                if (showInspectorDrawer && activeInspectorTab == TerminalInspectorTab.HISTORY) {
-                    showInspectorDrawer = false
-                } else {
-                    activeInspectorTab = TerminalInspectorTab.HISTORY
-                    showInspectorDrawer = true
-                }
-            },
-            onToggleEngineMode = onToggleEngineMode,
-            onOpenTab = onOpenTab,
-            onSelectTab = onSelectTab,
-            onCloseTab = onCloseTab,
-            onClearTab = onClearTab,
-            onAdjustFontSize = onAdjustFontSize,
-            onToggleExtraKeysBar = onToggleExtraKeysBar,
-            onCopyAll = {
-                val raw = uiState.activeTab?.lines?.joinToString("\n") { it.rawText }.orEmpty()
-                onCopyAll(raw)
-            },
-            onRebootstrap = { onEnsureBootstrapped(true) }
-        )
-
-        HorizontalDivider(color = GlassBorder)
 
         when (uiState.bootstrapStatus) {
             TerminalBootstrapStatus.NOT_INITIALIZED,
@@ -237,7 +203,10 @@ fun TerminalWindow(
                             showInspectorDrawer = showInspectorDrawer,
                             activeInspectorTab = activeInspectorTab,
                             onSelectInspectorTab = { activeInspectorTab = it },
-                            onDismissInspectorDrawer = { showInspectorDrawer = false },
+                            onDismissInspectorDrawer = {
+                                showInspectorDrawer = false
+                                onDismissRequestedDrawer()
+                            },
                             onToggleEngineMode = onToggleEngineMode,
                             onInstallNativeBootstrap = onInstallNativeBootstrap,
                             onSyncRepos = onSyncRepos,
@@ -262,214 +231,6 @@ fun TerminalWindow(
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TerminalTabStrip(
-    uiState: TerminalUiState,
-    showInspectorDrawer: Boolean,
-    activeInspectorTab: TerminalInspectorTab,
-    onTogglePackagesDrawer: () -> Unit,
-    onToggleHistoryDrawer: () -> Unit,
-    onToggleEngineMode: () -> Unit,
-    onOpenTab: (TerminalProfile) -> Unit,
-    onSelectTab: (String) -> Unit,
-    onCloseTab: (String) -> Unit,
-    onClearTab: () -> Unit,
-    onAdjustFontSize: (Float) -> Unit,
-    onToggleExtraKeysBar: () -> Unit,
-    onCopyAll: () -> Unit,
-    onRebootstrap: () -> Unit
-) {
-    var showProfileMenu by remember { mutableStateOf(false) }
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(34.dp)
-            .background(Color(0xFF1A1A1A))
-            .padding(horizontal = 6.dp)
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState())
-        ) {
-            uiState.tabs.forEachIndexed { idx, tab ->
-                val selected = tab.id == uiState.activeTab?.id
-                Box(
-                    modifier = Modifier
-                        .height(28.dp)
-                        .clip(RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp))
-                        .background(if (selected) ObsidianDeep else Color(0xFF252525))
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) GlassBorder else Color.Transparent,
-                            shape = RoundedCornerShape(topStart = 5.dp, topEnd = 5.dp)
-                        )
-                        .clickable { onSelectTab(tab.id) }
-                        .padding(horizontal = 7.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.align(Alignment.Center)
-                    ) {
-                        Text(
-                            text = tab.profile.shortBadge,
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (tab.isRunningProcess) EmeraldSuccess else CyanAccent
-                        )
-                        Text(
-                            text = "${tab.title} ${if (idx > 0) "#${idx + 1}" else ""}".trim(),
-                            fontSize = 10.5.sp,
-                            color = if (selected) IceWhite else CoolGray,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (tab.isRunningProcess) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(EmeraldSuccess)
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close tab",
-                            tint = WinTextMuted,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clickable { onCloseTab(tab.id) }
-                        )
-                    }
-                    if (selected) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(CyanAccent)
-                        )
-                    }
-                }
-            }
-
-            IconButton(
-                onClick = { onOpenTab(TerminalProfile.TERMUX_BASH) },
-                modifier = Modifier.size(30.dp).testTag("terminal_tab_add")
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = "New Termux tab", tint = IceWhite, modifier = Modifier.size(16.dp))
-            }
-
-            Box {
-                IconButton(
-                    onClick = { showProfileMenu = true },
-                    modifier = Modifier.size(28.dp).testTag("terminal_profile_menu")
-                ) {
-                    Icon(Icons.Rounded.ArrowDropDown, contentDescription = "Choose shell profile", tint = CoolGray, modifier = Modifier.size(18.dp))
-                }
-                DropdownMenu(
-                    expanded = showProfileMenu,
-                    onDismissRequest = { showProfileMenu = false },
-                    modifier = Modifier.background(GlassElevated)
-                ) {
-                    TerminalProfile.entries.forEach { profile ->
-                        DropdownMenuItem(
-                            text = { Text("${profile.shortBadge}  ${profile.displayName}", color = IceWhite) },
-                            onClick = {
-                                showProfileMenu = false
-                                onOpenTab(profile)
-                            }
-                        )
-                    }
-                    HorizontalDivider(color = GlassBorder)
-                    DropdownMenuItem(
-                        text = { Text("Repair / Re-sync Termux Bootstrap", color = CyanAccent) },
-                        leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(16.dp)) },
-                        onClick = {
-                            showProfileMenu = false
-                            onRebootstrap()
-                        }
-                    )
-                }
-            }
-        }
-
-        // Compact Terminal Toolbar
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = if (uiState.engineMode == TermuxEngineMode.NATIVE_PROOT) "PRoot" else "Engine",
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (uiState.engineMode == TermuxEngineMode.NATIVE_PROOT) EmeraldSuccess else CyanAccent,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(WinControlFill)
-                    .clickable { onToggleEngineMode() }
-                    .padding(horizontal = 5.dp, vertical = 2.dp)
-                    .padding(end = 2.dp)
-            )
-            Text(
-                text = "pkg:${uiState.installedPackagesCount}",
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 9.sp,
-                color = EmeraldSuccess,
-                modifier = Modifier
-                    .clickable { onTogglePackagesDrawer() }
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-            )
-            IconButton(
-                onClick = onTogglePackagesDrawer,
-                modifier = Modifier.size(26.dp).testTag("terminal_packages_toggle")
-            ) {
-                Icon(
-                    Icons.Rounded.Inventory2,
-                    contentDescription = "Packages and Env Drawer",
-                    tint = if (showInspectorDrawer && activeInspectorTab != TerminalInspectorTab.HISTORY) CyanAccent else CoolGray,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-            IconButton(onClick = { onAdjustFontSize(-1f) }, modifier = Modifier.size(24.dp)) {
-                Icon(Icons.Rounded.ZoomOut, contentDescription = "Decrease font", tint = CoolGray, modifier = Modifier.size(14.dp))
-            }
-            IconButton(onClick = { onAdjustFontSize(1f) }, modifier = Modifier.size(24.dp)) {
-                Icon(Icons.Rounded.ZoomIn, contentDescription = "Increase font", tint = CoolGray, modifier = Modifier.size(14.dp))
-            }
-            IconButton(
-                onClick = onToggleHistoryDrawer,
-                modifier = Modifier.size(24.dp).testTag("terminal_history_toggle")
-            ) {
-                Icon(
-                    Icons.Rounded.History,
-                    contentDescription = "Command History",
-                    tint = if (showInspectorDrawer && activeInspectorTab == TerminalInspectorTab.HISTORY) CyanAccent else CoolGray,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-            IconButton(onClick = onToggleExtraKeysBar, modifier = Modifier.size(24.dp)) {
-                Icon(
-                    Icons.Rounded.Keyboard,
-                    contentDescription = "Toggle extra keys",
-                    tint = if (uiState.showExtraKeysBar) CyanAccent else WinTextMuted,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-            IconButton(onClick = onCopyAll, modifier = Modifier.size(24.dp)) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy terminal output", tint = CoolGray, modifier = Modifier.size(13.dp))
-            }
-            IconButton(onClick = onClearTab, modifier = Modifier.size(24.dp)) {
-                Icon(Icons.Rounded.ClearAll, contentDescription = "Clear terminal", tint = CoolGray, modifier = Modifier.size(14.dp))
             }
         }
     }
@@ -564,6 +325,7 @@ private fun ActiveTerminalSessionPane(
     var historyIndex by remember(tab.id) { mutableIntStateOf(-1) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val inputFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(tab.lines.size, tab.id) {
         if (tab.lines.isNotEmpty()) {
@@ -571,13 +333,10 @@ private fun ActiveTerminalSessionPane(
         }
     }
 
-    val promptAnnotated = remember(tab.promptLabel, tab.awaitingStdinPrompt, tab.isRunningProcess) {
-        val raw = when {
-            tab.awaitingStdinPrompt != null -> tab.awaitingStdinPrompt
-            tab.isRunningProcess -> AnsiParser.cyan("[stdin]> ")
-            else -> tab.promptLabel
+    LaunchedEffect(tab.id, uiState.bootstrapStatus, showInspectorDrawer) {
+        if (uiState.bootstrapStatus == TerminalBootstrapStatus.READY && !showInspectorDrawer) {
+            runCatching { inputFocusRequester.requestFocus() }
         }
-        buildAnsiAnnotatedString(AnsiParser.parseLine(raw), onOpenUrl)
     }
 
     fun submitCurrent() {
@@ -625,34 +384,7 @@ private fun ActiveTerminalSessionPane(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // Quick Termux starter strip
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF141414))
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-        ) {
-            listOf(
-                "pkg update",
-                "pkg list-all",
-                "python3 -c \"print(2**10)\"",
-                "termux-battery-status",
-                "neofetch",
-                "ls -la ~/storage",
-                "termux-info",
-                "help"
-            ).forEach { quick ->
-                Win11PivotTab(
-                    selected = false,
-                    label = quick,
-                    onClick = { onSubmitInput(quick) }
-                )
-            }
-        }
-
-        // Collapsible Room-backed Termux Inspector Drawer (Packages, Env & Aliases, History)
+        // Collapsible Room-backed Termux Inspector Drawer (opened only on command e.g. 'packages')
         AnimatedVisibility(visible = showInspectorDrawer) {
             TermuxInspectorDrawer(
                 uiState = uiState,
@@ -681,25 +413,44 @@ private fun ActiveTerminalSessionPane(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    runCatching { inputFocusRequester.requestFocus() }
+                }
         ) {
             LazyColumn(
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(1.5.dp),
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 items(tab.lines, key = { it.id }) { line ->
                     val annotated = remember(line.id, line.rawText) {
                         buildAnsiAnnotatedString(line, onOpenUrl)
                     }
+                    val lineFontSize = if (line.isCompactHint) {
+                        (uiState.fontSizeSp - 2.0f).coerceAtLeast(8.0f).sp
+                    } else {
+                        uiState.fontSizeSp.sp
+                    }
+                    val lineSpacingHeight = if (line.isCompactHint) {
+                        (uiState.fontSizeSp + 1.0f).sp
+                    } else {
+                        (uiState.fontSizeSp + 3.5f).sp
+                    }
                     Text(
                         text = annotated,
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = uiState.fontSizeSp.sp,
-                        lineHeight = (uiState.fontSizeSp + 3.5f).sp,
+                        style = TextStyle(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = lineFontSize,
+                            lineHeight = lineSpacingHeight,
+                            color = Color(0xFFDCDCDC),
+                            lineBreak = LineBreak.Simple
+                        ),
                         softWrap = true,
-                        color = Color(0xFFDCDCDC),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -746,31 +497,37 @@ private fun ActiveTerminalSessionPane(
             verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF151515))
+                .background(Color(0xFF121212))
                 .border(1.dp, GlassBorder)
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .padding(horizontal = 8.dp, vertical = 5.dp)
         ) {
-            Text(
-                text = promptAnnotated,
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = (uiState.fontSizeSp - 0.5f).coerceAtLeast(9f).sp,
-                lineHeight = (uiState.fontSizeSp + 2.5f).sp,
-                softWrap = true,
-                color = EmeraldSuccess,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (tab.displayCwd != "~" && tab.awaitingStdinPrompt == null && !tab.isRunningProcess) {
+                Text(
+                    text = tab.displayCwd,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 8.5.sp,
+                    color = WinTextMuted,
+                    softWrap = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
             Row(
-                verticalAlignment = Alignment.Bottom,
+                verticalAlignment = Alignment.Top,
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val promptText = when {
+                    tab.awaitingStdinPrompt != null -> tab.awaitingStdinPrompt
+                    tab.isRunningProcess -> "[stdin]> "
+                    else -> "DeskDroid OS $ "
+                }
                 Text(
-                    text = if (tab.isRunningProcess) "> " else "$ ",
+                    text = promptText,
                     fontFamily = JetBrainsMonoFamily,
-                    fontSize = uiState.fontSizeSp.sp,
+                    fontSize = (uiState.fontSizeSp - 0.5f).coerceAtLeast(8.5f).sp,
                     lineHeight = (uiState.fontSizeSp + 3.5f).sp,
                     fontWeight = FontWeight.Bold,
-                    color = if (tab.isRunningProcess) CyanAccent else EmeraldSuccess,
-                    modifier = Modifier.padding(bottom = 2.dp)
+                    color = if (tab.isRunningProcess || tab.awaitingStdinPrompt != null) CyanAccent else EmeraldSuccess,
+                    modifier = Modifier.padding(top = 2.dp)
                 )
                 BasicTextField(
                     value = inputField,
@@ -793,20 +550,21 @@ private fun ActiveTerminalSessionPane(
                         onClearAutocomplete()
                     },
                     singleLine = false,
-                    maxLines = 6,
+                    maxLines = 8,
                     textStyle = TextStyle(
                         fontFamily = JetBrainsMonoFamily,
                         color = IceWhite,
                         fontSize = uiState.fontSizeSp.sp,
-                        lineHeight = (uiState.fontSizeSp + 3.5f).sp
+                        lineHeight = (uiState.fontSizeSp + 3.5f).sp,
+                        lineBreak = LineBreak.Simple
                     ),
                     cursorBrush = SolidColor(CyanAccent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { submitCurrent() }),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 20.dp, max = 112.dp)
+                        .heightIn(min = 20.dp, max = 140.dp)
                         .padding(vertical = 2.dp)
+                        .focusRequester(inputFocusRequester)
                         .onPreviewKeyEvent { ev ->
                             if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when {
